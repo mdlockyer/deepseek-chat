@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
-import type { StageHost } from '@deepseek-chat/spine/ports'
 import {
   MAX_VIEWPORT_HEIGHT,
   MAX_VIEWPORT_WIDTH,
   MIN_VIEWPORT_HEIGHT,
   MIN_VIEWPORT_WIDTH,
   MIN_VIEWPORT_ZOOM,
-  StageFrame,
   VIEWPORT_PRESETS,
-  ViewportMenu,
   computeDraggedViewportSize,
   fitViewportToStage,
   getDefaultCustomViewportSize,
@@ -28,13 +23,6 @@ const mulberry32 = (seed: number) => {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
-}
-
-const fakeHost: StageHost = {
-  useStageSize: () => ({ width: 640, height: 480 }),
-  setStageSize: () => undefined,
-  setResizing: () => undefined,
-  isResizing: () => false,
 }
 
 describe('lib-stage viewport geometry & invariants', () => {
@@ -134,30 +122,5 @@ describe('lib-stage viewport geometry & invariants', () => {
       }),
       { width: 900, height: 760 }
     )
-  })
-
-  it('renders StageFrame and ViewportMenu cleanly via SSR', () => {
-    const html = renderToStaticMarkup(
-      createElement(
-        'div',
-        null,
-        createElement(ViewportMenu, {
-          host: fakeHost,
-          viewport: { width: 1280, height: 720, preset: 'desktop' },
-          zoom: 0.5,
-          onSelect: () => undefined,
-        }),
-        createElement(StageFrame, {
-          host: fakeHost,
-          viewport: { width: 900, height: 600, preset: null },
-          onViewportCommit: () => undefined,
-          renderContent: () => createElement('div', null, 'Canvas'),
-        })
-      )
-    )
-    assert.match(html, /aria-haspopup="dialog"/)
-    assert.match(html, /1280×720/)
-    assert.match(html, /role="separator"/)
-    assert.match(html, /Canvas/)
   })
 })

@@ -239,7 +239,44 @@ const rootRefSet = new Set(
 )
 const prodTsconfigPath = path.join(root, 'tsconfig.prod.json')
 
-const checkPackageTsconfigs = (kind, name, dir, workspaceProdDeps) => {
+/** Returns true when every code file under `srcDir` exports only TypeScript types (zero runtime values). */
+const isPureTypeSrc = (srcDir) => {
+  const files = listSourceFiles(srcDir).filter((file) => CODE_EXT.test(file))
+  if (files.length === 0) {
+    return false
+  }
+  for (const file of files) {
+    const stripped = fs
+      .readFileSync(file, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '')
+    if (
+      /\bexport\s+(?:default|const|let|var|function|async\s+function|class|abstract\s+class|enum|\*)\b/.test(
+        stripped
+      )
+    ) {
+      return false
+    }
+    for (const match of stripped.matchAll(/\bexport\s+\{([^}]*)\}/g)) {
+      const items = match[1]
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+      if (items.some((item) => !/^type\s+/.test(item))) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+const checkPackageTsconfigs = (
+  kind,
+  name,
+  dir,
+  workspaceProdDeps,
+  { requireTests = true } = {}
+) => {
   const prodCfgPath = path.join(dir, 'tsconfig.json')
   const testCfgPath = path.join(dir, 'tsconfig.test.json')
 
@@ -247,7 +284,7 @@ const checkPackageTsconfigs = (kind, name, dir, workspaceProdDeps) => {
     fail('TSCONFIG', `${kind} "${name}" is missing tsconfig.json`)
     return
   }
-  if (!fs.existsSync(testCfgPath)) {
+  if (requireTests && !fs.existsSync(testCfgPath)) {
     fail('TSCONFIG', `${kind} "${name}" is missing tsconfig.test.json`)
   }
   if (!rootRefSet.has(prodCfgPath)) {
@@ -560,17 +597,18 @@ for (const file of listSourceFiles(spineDir)) {
 // 2. Libraries: anatomy, manifest, tsconfig, relative/test boundaries, domain-free spine usage.
 for (const [name, dir] of libDirs) {
   const expectedPkg = `${LIB_PKG_PREFIX}${name}`
+  const pureTypeContract = CONTRACT_LIBS.has(name) && isPureTypeSrc(path.join(dir, 'src'))
   if (LIBS_REQUIRING_SPEC.has(name) && !fs.existsSync(path.join(dir, 'SPEC.md'))) {
     fail('ANATOMY', `library "${name}" is missing SPEC.md`)
   }
   if (!['index.ts', 'index.tsx'].some((entry) => fs.existsSync(path.join(dir, 'src', entry)))) {
     fail('ANATOMY', `library "${name}" is missing src/index.ts(x)`)
   }
-  if (!fs.existsSync(path.join(dir, 'tests'))) {
+  if (!pureTypeContract && !fs.existsSync(path.join(dir, 'tests'))) {
     fail('ANATOMY', `library "${name}" is missing tests/`)
   }
   const wsProdDeps = checkManifest('library', name, dir, expectedPkg)
-  checkPackageTsconfigs('library', name, dir, wsProdDeps)
+  checkPackageTsconfigs('library', name, dir, wsProdDeps, { requireTests: !pureTypeContract })
 
   for (const file of listSourceFiles(dir)) {
     const imports = extractImports(file)
@@ -668,7 +706,9 @@ for (const [name, dir] of sliceDirs) {
 // 4. Dev-only test-support package: manifest, tsconfig, relative boundaries.
 if (fs.existsSync(testSupportDir)) {
   const wsProdDeps = checkManifest('test-support', 'test-support', testSupportDir, TEST_SUPPORT_PKG)
-  checkPackageTsconfigs('test-support', 'test-support', testSupportDir, wsProdDeps)
+  checkPackageTsconfigs('test-support', 'test-support', testSupportDir, wsProdDeps, {
+    requireTests: false,
+  })
   for (const file of listSourceFiles(testSupportDir)) {
     checkRelativeBoundaries(
       'test-support',

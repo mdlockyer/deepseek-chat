@@ -11,9 +11,6 @@
       "path": "./test-support"
     },
     {
-      "path": "./test-support/tsconfig.test.json"
-    },
-    {
       "path": "./libs/agent"
     },
     {
@@ -21,9 +18,6 @@
     },
     {
       "path": "./libs/chat-archive-contract"
-    },
-    {
-      "path": "./libs/chat-archive-contract/tsconfig.test.json"
     },
     {
       "path": "./libs/markdown"
