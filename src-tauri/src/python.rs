@@ -826,9 +826,27 @@ mod tests {
         let err = read_staged_files(&ws, &staged).unwrap_err();
         assert!(err.contains("outside the sandbox workspace"));
 
+        // Use canonicalized workspace path (matching what the sandboxed worker emits on macOS,
+        // where /var -> /private/var) so the symlink lexically starts with canonical_ws.
+        let canonical_ws = std::fs::canonicalize(&ws).unwrap();
+        let valid = canonical_ws.join("inside.txt");
+        std::fs::write(&valid, b"ok").unwrap();
+        let ok_files = read_staged_files(
+            &ws,
+            &[StagedFile {
+                name: "inside.txt".into(),
+                mime_type: "text/plain".into(),
+                staged_path: valid.to_string_lossy().into_owned(),
+                size: 2,
+            }],
+        )
+        .expect("legitimate in-workspace staged file must succeed");
+        assert_eq!(ok_files.len(), 1);
+        assert_eq!(ok_files[0].name, "inside.txt");
+
         #[cfg(unix)]
         {
-            let link = ws.join("escape.txt");
+            let link = canonical_ws.join("escape.txt");
             std::os::unix::fs::symlink(&outside, &link).unwrap();
             let symlink_staged = vec![StagedFile {
                 name: "escape.txt".into(),
