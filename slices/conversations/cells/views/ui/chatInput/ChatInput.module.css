@@ -178,50 +178,6 @@
     background-color: var(--ui-danger-solid);
   }
 
-  .textarea,
-  .mirror {
-    display: block;
-    box-sizing: border-box;
-    width: 100%;
-    min-height: calc(var(--line-height) + var(--input-padding-y) * 2);
-    margin: 0;
-    padding: var(--input-padding-y) 0;
-    border: none;
-    font: inherit;
-    line-height: inherit;
-    font-variant-ligatures: no-contextual;
-    word-break: break-word;
-    white-space: pre-wrap;
-    overflow: auto;
-  }
-
-  .textarea {
-    position: absolute;
-    height: 100%;
-    resize: none;
-    outline: none;
-    overscroll-behavior: contain;
-    background-color: transparent;
-    color: var(--ui-text-primary);
-    caret-color: var(--ui-accent-text);
-
-    &::placeholder {
-      color: var(--ui-text-muted);
-      user-select: none;
-    }
-  }
-
-  /* 录音中由频谱接管第一行，隐藏正文但保留高度 */
-  .textareaHidden {
-    visibility: hidden;
-  }
-
-  .mirror {
-    visibility: hidden;
-    pointer-events: none;
-    max-height: 336px;
-  }
-
   @media not all and (min-width: 768px) {
     .wrapper {
       flex-shrink: 0;

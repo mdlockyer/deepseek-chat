@@ -1,13 +1,15 @@
 import { Button, IconButton, IconEditOutline16, useIsMobile } from '@deepseek-chat/lib-ui'
 import clsx from 'clsx'
-import { memo, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useState } from 'react'
 import { useTranslate, type UserMessage as UserMessageType } from '../../../../kernel/index.js'
 import { useConversations } from '../../context.js'
+import { MarkdownComposer } from '../chatInput/MarkdownComposer.js'
 import {
   BranchSwitcher,
   type MessageVersions,
   type SelectMessageVersion,
 } from './BranchSwitcher.js'
+import { ChatMarkdown } from './ChatMarkdown.js'
 import { CopyButton } from './CopyButton.js'
 import { MessageFile } from './MessageFile.js'
 import styles from './UserMessage.module.css'
@@ -36,17 +38,8 @@ export const UserMessage = memo(function UserMessage({
   const { editMessage, retryUpload, ensureApiKey } = useConversations()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(message.content)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const isMobile = useIsMobile()
   const canSend = !busy && (draft.trim() !== '' || message.files.length > 0)
-
-  useLayoutEffect(() => {
-    const textarea = textareaRef.current
-    if (editing && textarea) {
-      textarea.style.height = 'auto'
-      textarea.style.height = `${Math.min(textarea.scrollHeight, 202)}px`
-    }
-  }, [editing, draft])
 
   const sendEdit = () => {
     if (canSend && ensureApiKey() && editMessage(sessionId, message.id, draft.trim())) {
@@ -75,26 +68,17 @@ export const UserMessage = memo(function UserMessage({
       ) : null}
       {editing ? (
         <div className={styles.editor}>
-          <textarea
-            ref={textareaRef}
-            className={styles.textarea}
-            aria-label={t('editMessage')}
-            autoFocus
-            rows={1}
+          <MarkdownComposer
             value={draft}
+            onChange={setDraft}
+            ariaLabel={t('editMessage')}
+            autoFocus
             disabled={busy}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) {
-                return
-              }
-              if (event.key === 'Escape') {
-                setEditing(false)
-              } else if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !isMobile) {
-                event.preventDefault()
-                sendEdit()
-              }
-            }}
+            submitOnEnter={!isMobile}
+            onSubmit={sendEdit}
+            onEscape={() => setEditing(false)}
+            className={styles.editComposer}
+            editorClassName={styles.editField}
           />
           <div className={styles.editorActions}>
             <Button size="s" variant="outlined" onClick={() => setEditing(false)}>
@@ -109,7 +93,13 @@ export const UserMessage = memo(function UserMessage({
         <>
           {message.content ? (
             <div className={styles.bubble} data-turn-bubble="">
-              {message.content}
+              <ChatMarkdown
+                className={styles.markdown}
+                content={message.content}
+                loading={false}
+                cacheKey={`user-${message.id}`}
+                disableLink={false}
+              />
             </div>
           ) : null}
           <div className={styles.bottom}>

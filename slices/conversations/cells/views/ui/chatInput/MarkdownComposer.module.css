@@ -1,0 +1,149 @@
+@layer slice {
+  .root {
+    width: 100%;
+    min-width: 0;
+    cursor: text;
+  }
+
+  .hidden {
+    visibility: hidden;
+  }
+
+  .editor {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: calc(
+      var(--line-height, var(--ui-leading-md)) + var(--input-padding-y, var(--ui-space-1)) * 2
+    );
+    max-height: var(--composer-max-height, 336px);
+    padding: var(--input-padding-y, var(--ui-space-1)) 0;
+    outline: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    font: inherit;
+    line-height: inherit;
+    font-variant-ligatures: no-contextual;
+    color: var(--ui-text-primary);
+    caret-color: var(--ui-accent-text);
+    word-break: break-word;
+    scrollbar-color: var(--ui-scrollbar-thumb) transparent;
+  }
+
+  .editor > *:first-child {
+    margin-top: 0;
+  }
+
+  .editor > *:last-child {
+    margin-bottom: 0;
+  }
+
+  .editor p {
+    margin: var(--ui-space-1-5) 0;
+  }
+
+  .editor .empty:first-child::before {
+    content: attr(data-placeholder);
+    float: left;
+    height: 0;
+    color: var(--ui-text-muted);
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .editor strong {
+    font-weight: 600;
+  }
+
+  .editor h1,
+  .editor h2,
+  .editor h3 {
+    margin: var(--ui-space-2) 0 var(--ui-space-1);
+    font-weight: 600;
+    letter-spacing: var(--ui-tracking-tight);
+  }
+
+  .editor h1 {
+    font-size: var(--ui-font-size-xl);
+    line-height: var(--ui-leading-lg);
+  }
+
+  .editor h2 {
+    font-size: var(--ui-font-size-lg);
+    line-height: var(--ui-leading-md);
+  }
+
+  .editor h3 {
+    font-size: var(--ui-font-size-lg);
+    line-height: var(--ui-leading-md);
+  }
+
+  .editor ul,
+  .editor ol {
+    margin: var(--ui-space-1-5) 0;
+    padding-left: var(--ui-space-5);
+  }
+
+  .editor li {
+    margin: var(--ui-space-0-5) 0;
+  }
+
+  .editor li > p {
+    margin: 0;
+  }
+
+  .editor li::marker {
+    color: var(--ui-text-secondary);
+  }
+
+  .editor blockquote {
+    margin: var(--ui-space-1-5) 0;
+    padding-left: var(--ui-space-3);
+    border-left: 2px solid var(--ui-border-strong);
+    color: var(--ui-text-secondary);
+  }
+
+  .editor blockquote > p {
+    margin: var(--ui-space-1) 0;
+  }
+
+  .editor code {
+    padding: 0 var(--ui-space-1-5);
+    border-radius: var(--ui-radius-xs);
+    background-color: var(--ui-surface-raised-1);
+    font: var(--ui-type-code-inline);
+    font-size: 0.875em;
+  }
+
+  .editor pre {
+    margin: var(--ui-space-2) 0;
+    padding: var(--ui-space-2-5) var(--ui-space-3);
+    border-radius: var(--ui-radius-sm);
+    background-color: var(--ui-surface-sunken);
+    border: 1px solid var(--ui-border-subtle);
+    font: var(--ui-type-code-block);
+    overflow-x: auto;
+    white-space: pre;
+  }
+
+  .editor pre code {
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    font: inherit;
+    font-size: inherit;
+  }
+
+  .editor hr {
+    margin: var(--ui-space-3) 0;
+    border: none;
+    height: 1px;
+    background-color: var(--ui-border-default);
+  }
+
+  .editor a {
+    color: var(--ui-accent-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: text;
+  }
+}

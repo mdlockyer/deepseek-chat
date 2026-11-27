@@ -25,6 +25,7 @@ import styles from './ChatInput.module.css'
 import { ComposerMenu, isUploadShortcut, type ComposerToolSwitch } from './ComposerMenu.js'
 import { DraftAttachments } from './DraftAttachments.js'
 import { DragMask, useFileDrop } from './DragMask.js'
+import { MarkdownComposer, type MarkdownComposerHandle } from './MarkdownComposer.js'
 import { ToolsMenu } from './ToolsMenu.js'
 
 const NO_VOICE = {
@@ -133,7 +134,7 @@ const Input = ({
   const isMobile = useIsMobile()
   const capabilitySwitches = useCapabilityToggles(tools)
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const composerRef = useRef<MarkdownComposerHandle>(null)
 
   const visibleMessages = useMemo(() => (session ? getVisibleMessages(session) : []), [session])
   const hasCompactableTurns = useMemo(
@@ -176,15 +177,13 @@ const Input = ({
   const dragging = useFileDrop(acceptFiles)
 
   const voice = useVoiceInput((transcript) => {
-    const textarea = textareaRef.current
+    const composer = composerRef.current
+    if (composer) {
+      composer.insertText(transcript)
+      return
+    }
     const current = drafts.getDraft(sessionId).text
-    const start = textarea?.selectionStart ?? current.length
-    const end = textarea?.selectionEnd ?? current.length
-    setText(current.slice(0, start) + transcript + current.slice(end))
-    requestAnimationFrame(() => {
-      textarea?.focus({ preventScroll: true })
-      textarea?.setSelectionRange(start + transcript.length, start + transcript.length)
-    })
+    setText(current + transcript)
   })
 
   const cancelVoice = voice.cancel
@@ -215,9 +214,9 @@ const Input = ({
     }
     onSent?.(sessionId)
     if (isMobile) {
-      textareaRef.current?.blur()
+      composerRef.current?.blur()
     } else {
-      textareaRef.current?.focus()
+      composerRef.current?.focus()
     }
   }
 
@@ -238,7 +237,7 @@ const Input = ({
         className={styles.wrapper}
         onClick={(event) => {
           if (event.target === event.currentTarget) {
-            textareaRef.current?.focus({ preventScroll: true })
+            composerRef.current?.focus({ preventScroll: true })
           }
         }}
         onKeyDown={(event) => {
@@ -251,47 +250,22 @@ const Input = ({
         <DraftAttachments items={attachments} onRetry={retryFile} onRemove={removeFile} />
         <div className={styles.inputRow}>
           <div className={styles.textareaWrapper}>
-            <textarea
-              ref={textareaRef}
-              className={clsx(styles.textarea, recording && isMobile && styles.textareaHidden)}
+            <MarkdownComposer
+              ref={composerRef}
+              value={text}
+              onChange={setText}
               placeholder={t(
                 sessionId === null ? 'chatInputPlaceholderChat' : 'chatInputPlaceholderReply'
               )}
-              rows={1}
               autoFocus={!isMobile}
               disabled={importingHistory}
-              value={text}
-              onChange={(event) => setText(event.target.value)}
-              onMouseDown={(event) => {
-                if (
-                  isMobile &&
-                  event.button === 0 &&
-                  document.activeElement !== event.currentTarget
-                ) {
-                  event.preventDefault()
-                  event.currentTarget.focus({ preventScroll: true })
-                }
-              }}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  send()
-                }
-              }}
-              onPaste={(event) => {
-                const files = Array.from(event.clipboardData.files)
-                if (files.length > 0) {
-                  event.preventDefault()
-                  acceptFiles(files)
-                }
-              }}
+              hidden={recording && isMobile}
+              onSubmit={send}
+              onPasteFiles={acceptFiles}
             />
             {recording && isMobile && voiceViews ? (
               <voiceViews.Spectrum getAnalyser={voice.getAnalyser} />
             ) : null}
-            <div className={styles.mirror} aria-hidden>
-              {`${text}\n`}
-            </div>
           </div>
           {busy && sessionId ? (
             <button

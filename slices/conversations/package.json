@@ -13,6 +13,11 @@
     "@deepseek-chat/lib-tools": "workspace:*",
     "@deepseek-chat/lib-ui": "workspace:*",
     "@deepseek-chat/spine": "workspace:*",
+    "@tiptap/core": "3.35.1",
+    "@tiptap/extensions": "3.35.1",
+    "@tiptap/markdown": "3.35.1",
+    "@tiptap/react": "3.35.1",
+    "@tiptap/starter-kit": "3.35.1",
     "clsx": "2.1.1",
     "idb": "8.0.3",
     "zustand": "4.4.7"
