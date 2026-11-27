@@ -166,11 +166,16 @@ describe('conversations store: tool effects and concurrency (SPEC invariant 3)',
         releaseWave = resolve
       })
       let entered = 0
+      let barrierTimer: ReturnType<typeof setTimeout> | undefined
       env.runToolsWith(async () => {
         inFlight += 1
         barrierPeak = Math.max(barrierPeak, inFlight)
         entered += 1
+        if (entered === 1) {
+          barrierTimer = setTimeout(releaseWave, 25)
+        }
         if (entered === MAX_PARALLEL) {
+          clearTimeout(barrierTimer)
           releaseWave()
         }
         if (entered <= MAX_PARALLEL) {
@@ -180,7 +185,11 @@ describe('conversations store: tool effects and concurrency (SPEC invariant 3)',
         return { content: 'ok', status: 'ok' }
       })
 
-      await turn(env, 'exact max parallel cap check')
+      try {
+        await turn(env, 'exact max parallel cap check')
+      } finally {
+        clearTimeout(barrierTimer)
+      }
       assert.equal(
         barrierPeak,
         MAX_PARALLEL,
