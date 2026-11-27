@@ -8,7 +8,8 @@
     align-items: center;
     gap: var(--ui-space-2);
     min-height: 34px;
-    color: var(--ui-text-secondary);
+    --whale-color: var(--ui-accent-text);
+    color: var(--ui-accent-text);
   }
 
   .liveWrap {
@@ -17,6 +18,9 @@
     gap: var(--ui-space-1);
   }
 
+  /* The reply's activity row is DeepSeek's mark in the transcript: the whale, the label and
+     the chevron all take the accent blue while working and once settled (the reader's own
+     prompts are coral). A reply that was stopped keeps the grey row. */
   .stripButton {
     display: inline-flex;
     align-items: center;
@@ -29,7 +33,8 @@
     border: none;
     border-radius: var(--ui-radius-md);
     background: transparent;
-    color: var(--ui-text-secondary);
+    --whale-color: var(--ui-accent-text);
+    color: var(--ui-accent-text);
     font: var(--ui-type-label);
     font-variant-numeric: tabular-nums;
     text-align: left;
@@ -46,10 +51,10 @@
 
     &:hover {
       background: var(--ui-interactive-hover);
-      color: var(--ui-text-primary);
+      color: var(--ui-accent-text);
 
       .chevron {
-        color: var(--ui-text-secondary);
+        color: var(--ui-accent-text);
       }
     }
 
@@ -59,31 +64,38 @@
     }
   }
 
-  /* A finished reply's summary is DeepSeek's mark in the transcript: the whale, the label and
-     the chevron all take the accent blue (the reader's own prompts are coral). A reply that was
-     stopped keeps the grey row. */
-  .settledButton:not([data-stopped]) {
-    --whale-color: var(--ui-accent-text);
+  .stripButtonActive {
+    background: var(--ui-accent-subtle);
     color: var(--ui-accent-text);
 
-    .chevron,
-    &:hover,
-    &:hover .chevron {
+    &:hover {
+      background: var(--ui-accent-subtle-hover);
       color: var(--ui-accent-text);
     }
   }
 
   .settledButton[data-stopped] {
+    --whale-color: var(--ui-text-muted);
     color: var(--ui-text-secondary);
-  }
 
-  .stripButtonActive {
-    background: var(--ui-accent-subtle);
-    color: var(--ui-text-primary);
+    .chevron {
+      color: var(--ui-text-muted);
+    }
 
     &:hover {
-      background: var(--ui-accent-subtle-hover);
       color: var(--ui-text-primary);
+
+      .chevron {
+        color: var(--ui-text-secondary);
+      }
+    }
+
+    &.stripButtonActive {
+      color: var(--ui-text-primary);
+
+      &:hover {
+        color: var(--ui-text-primary);
+      }
     }
   }
 
@@ -98,17 +110,12 @@
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    color: var(--ui-accent-solid);
+    color: var(--ui-accent-text);
 
     > svg {
       width: 15px;
       height: 15px;
     }
-  }
-
-  .waitingIcon {
-    --whale-color: var(--ui-text-secondary);
-    color: var(--ui-text-secondary);
   }
 
   .stoppedIcon {
@@ -137,7 +144,7 @@
     display: inline-flex;
     align-items: center;
     flex-shrink: 0;
-    color: var(--ui-text-muted);
+    color: var(--ui-accent-text);
     transition: transform var(--ui-duration-spring) var(--ui-ease-spring);
   }
 

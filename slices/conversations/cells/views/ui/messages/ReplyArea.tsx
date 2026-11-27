@@ -159,7 +159,7 @@ export const ReplyArea = memo(function ReplyArea({
             aria-label={t('activityToggleTraceLabel')}
             onClick={toggleExpanded}
           >
-            <span className={clsx(styles.iconSlot, strip.waitingForUser && styles.waitingIcon)}>
+            <span className={styles.iconSlot}>
               <WhaleLoader width={strip.waitingForUser ? 15 : 16} still={strip.waitingForUser} />
             </span>
             <SwapLabel swapKey={`live:${strip.headline}`} className={styles.headline}>

@@ -160,11 +160,12 @@
     align-items: center;
     gap: var(--ui-space-1-5);
     height: 34px;
+    --whale-color: var(--ui-accent-text);
+    color: var(--ui-accent-text);
     font: var(--ui-type-label);
   }
 
   .workingText {
-    color: var(--ui-text-secondary);
     width: fit-content;
   }
 
