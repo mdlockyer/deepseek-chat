@@ -33,16 +33,7 @@ facts, Tier-`1c` `@deepseek-chat/lib-chat-archive-contract`, and optional view p
 | `ChatMain({ siderMode })`, `ChatSaveBanner`                            | Main chat/welcome view (`siderMode`: `'absent' \| 'collapsed' \| 'expanded'`), top-right Settings trigger, and save-failure banner.                                                                                                         |
 | `dispose()`                                                            | Aborts active streams, cancels timers, unsubscribes from `EventLog`, closes owned DB handle.                                                                                                                                                |
 
-Documented pure-model exports: branch tree (`appendBranch`, `getVisibleMessages`, `normalizeSession`,
-`selectVersion`), reply/wire helpers (`CONTINUE_PROMPT`, `applyEvent`, `canContinueReply`,
-`findActiveCheckpoint`, `pickImageResults`, `settleReply`, `toRequestMessages`,
-`formatLegacyLatestReminder`), compaction policy & validation (`CHECKPOINT_ACK`,
-`computeCompactionPolicy`, `selectCompactionTrigger`, `buildCompactionLedgerText`,
-`buildVerbatimSection`, `estimateSessionContext`, `estimateTextTokens`,
-`validateCompactionSummary`), view/activity projections (`buildReplyView`, `buildTurnWorkStrip`,
-`buildInlineTrace`, `selectInlineTracePreview`, `buildActivityTimeline`, `extractTurnSources`,
-`getAreaTitle`, `getFrontStageNotes`, `holdsNarration`, `needsWorkingIndicator`), and
-`createIndexedDbSessionStore`.
+Also exported for `app/main.tsx` storage wiring: `createIndexedDbSessionStore`.
 
 ## Ports (`ConversationsDeps`)
 
@@ -128,15 +119,15 @@ IndexedDB `deepseek-sessions`), optional `tools` (`ToolRegistry`), optional `act
 
 ## Parameters
 
-| Name                                             | Default                                           |
-| :----------------------------------------------- | :------------------------------------------------ |
-| Loaded chat details in memory (LRU)              | `5` (plus active, streaming, and unsaved)         |
-| Tool rounds per turn (`toolRoundLimit`)          | `50`                                              |
-| Concurrent `read` calls (`maxParallelReadCalls`) | `6`                                               |
-| Network retries / file re-uploads per turn       | `2` / `2` (`retryBaseDelayMs`: 1 s × 2ⁿ)          |
-| Attachments per message / size / concurrency     | `50` / `64 MB` / `3`                              |
-| Compaction line / verbatim retention             | `70%` / `20K` (`<=200K`) → `50%` / `40K` (`>=1M`) |
-| Narration hold / stall "Working…" delay          | `280 chars` or `1.2 s` / `1.5 s`                  |
-| Inline trace preview cap                         | `6` steps                                         |
-| Reading settle / jump offset / return span       | `100 ms` / `24 px` / `1.2` viewports              |
-| Activity scroll window / live bottom lock        | `250 ms` / `48 px`                                |
+| Name                                                   | Default                                           |
+| :----------------------------------------------------- | :------------------------------------------------ |
+| Loaded chat details in memory (LRU)                    | `5` (plus active, streaming, and unsaved)         |
+| Tool rounds per turn (`toolRoundLimit`)                | `50`                                              |
+| Concurrent `read` calls (`maxParallelReadCalls`)       | `6`                                               |
+| Network retries per turn / file re-uploads per request | `2` / `2` (`retryBaseDelayMs`: 1 s × 2ⁿ)          |
+| Attachments per message / size / concurrency           | `50` / `64 MB` / `3`                              |
+| Compaction line / verbatim retention                   | `70%` / `20K` (`<=200K`) → `50%` / `40K` (`>=1M`) |
+| Narration hold / stall "Working…" delay                | `280 chars` or `1.2 s` / `1.5 s`                  |
+| Inline trace preview cap                               | `6` steps                                         |
+| Reading settle / jump offset / return span             | `100 ms` / `24 px` / `1.2` viewports              |
+| Activity scroll window / live bottom lock              | `250 ms` / `48 px`                                |

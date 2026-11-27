@@ -10,11 +10,7 @@ import {
 import { createToolRegistry, type ToolCapability } from '@deepseek-chat/lib-tools'
 import { EventLog } from '@deepseek-chat/spine/runtime'
 import { memoryBlobStore, memoryStore } from '@deepseek-chat/test-support'
-import {
-  CONTINUE_PROMPT,
-  createConversationsSlice,
-  type AssistantMessage,
-} from '@deepseek-chat/slice-conversations'
+import { createConversationsSlice, type AssistantMessage } from '@deepseek-chat/slice-conversations'
 import { memorySessionStore } from './memorySessionStore.js'
 
 // Hidden page so streaming writes synchronously per event.
@@ -269,8 +265,12 @@ describe('conversations: provider-neutral boundary proof (synthetic inline-base6
 
     const continueReq = seenRequests[beforeContinue]
     assert.ok(continueReq)
-    assert.equal(continueReq.messages.at(-1)?.role, 'user')
-    assert.equal(continueReq.messages.at(-1)?.content, CONTINUE_PROMPT)
+    const lastMsg = continueReq.messages.at(-1)
+    assert.equal(lastMsg?.role, 'user')
+    assert.ok(
+      typeof lastMsg?.content === 'string' && lastMsg.content.trim().length > 0,
+      'continueReply sends a standard non-empty user continuation turn'
+    )
     const continuedReply = slice.getChatMessages(sessionId).at(-1) as AssistantMessage
     assert.equal(continuedReply.id, reply1.id)
     assert.equal(continuedReply.status, 'done')
@@ -314,6 +314,185 @@ describe('conversations: provider-neutral boundary proof (synthetic inline-base6
         assert.ok(msg.role === 'user' || msg.role === 'assistant')
       }
     }
+
+    slice.dispose()
+  })
+
+  it('strips historical thinking across completed turns, preserves in-loop thinking, and drops refusal content blocks', async () => {
+    const seenRequests: CreateMessageRequest[] = []
+    let step = 0
+    const acmeModel = {
+      id: 'acme-think',
+      provider: 'acme' as const,
+      label: 'Acme Think',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      capabilities: {
+        thinking: true,
+        vision: true,
+        documents: true,
+        tools: true,
+        promptCaching: true,
+      },
+    }
+    const provider: ModelProvider = {
+      id: 'acme',
+      label: 'Acme',
+      defaultModel: 'acme-think',
+      models: [acmeModel],
+      isConfigured: () => true,
+      modelSpec: () => acmeModel,
+      classifyError: classifyApiError,
+      streamMessage: async function* (body) {
+        seenRequests.push(structuredClone(body))
+        step += 1
+        const usage = {
+          input_tokens: 40,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+          output_tokens: 10,
+        }
+        if (step === 1) {
+          // Turn 1: thinking + text (completed turn)
+          yield { type: 'message_start', message: { id: 'm1', model: 'acme-think', usage } }
+          yield {
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'thinking', thinking: '', signature: 'sig-old' },
+          }
+          yield {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'thinking_delta', thinking: 'OLD_TURN_THOUGHT' },
+          }
+          yield { type: 'content_block_stop', index: 0 }
+          yield { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }
+          yield {
+            type: 'content_block_delta',
+            index: 1,
+            delta: { type: 'text_delta', text: 'Turn 1 answer' },
+          }
+          yield { type: 'content_block_stop', index: 1 }
+          yield {
+            type: 'message_delta',
+            delta: { stop_reason: 'end_turn', stop_sequence: null },
+            usage: { output_tokens: 10 },
+          }
+          yield { type: 'message_stop' }
+          return
+        }
+        if (step === 2) {
+          // Turn 2 round 1: thinking + tool_use
+          yield { type: 'message_start', message: { id: 'm2a', model: 'acme-think', usage } }
+          yield {
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'thinking', thinking: '', signature: 'sig-loop' },
+          }
+          yield {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'thinking_delta', thinking: 'IN_LOOP_THOUGHT' },
+          }
+          yield { type: 'content_block_stop', index: 0 }
+          yield {
+            type: 'content_block_start',
+            index: 1,
+            content_block: { type: 'tool_use', id: 'tc1', name: 'ping', input: {} },
+          }
+          yield { type: 'content_block_stop', index: 1 }
+          yield {
+            type: 'message_delta',
+            delta: { stop_reason: 'tool_use', stop_sequence: null },
+            usage: { output_tokens: 10 },
+          }
+          yield { type: 'message_stop' }
+          return
+        }
+        if (step === 3) {
+          // Turn 2 round 2: final answer
+          for (const ev of textEvents('Turn 2 done')) {
+            yield ev
+          }
+          return
+        }
+        // Turn 3: refusal stop_reason -> must drop thinking and text blocks.
+        yield { type: 'message_start', message: { id: 'm3', model: 'acme-think', usage } }
+        yield {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'thinking', thinking: '', signature: 'sig-ref' },
+        }
+        yield {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'REFUSED_THOUGHT' },
+        }
+        yield { type: 'content_block_stop', index: 0 }
+        yield { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }
+        yield {
+          type: 'content_block_delta',
+          index: 1,
+          delta: { type: 'text_delta', text: 'Partial unsafe' },
+        }
+        yield { type: 'content_block_stop', index: 1 }
+        yield {
+          type: 'message_delta',
+          delta: { stop_reason: 'refusal', stop_sequence: null },
+          usage: { output_tokens: 5 },
+        }
+        yield { type: 'message_stop' }
+      },
+    }
+
+    const pingCap: ToolCapability = {
+      id: 'ping',
+      declareTools: () => [
+        { name: 'ping', description: 'Ping.', input_schema: { type: 'object', properties: {} } },
+      ],
+      instructions: () => null,
+      handles: (name) => name === 'ping',
+      effectOf: () => 'read',
+      run: async () => ({ content: 'pong', status: 'ok' }),
+    }
+
+    const slice = createConversationsSlice({
+      log: new EventLog(),
+      provider,
+      store: memoryStore({ 'chat-demo:thinking': 'true' }),
+      blobs: memoryBlobStore(),
+      sessions: memorySessionStore(),
+      tools: createToolRegistry([pingCap]),
+      platform: 'web',
+      getLocationLabel: () => '',
+      autoTitle: false,
+      ui: { voice: null, openSettings: () => {}, openInApp: null, saveFile: async () => {} },
+    })
+    await slice.commands.init()
+
+    slice.commands.setDraft(null, 'Question 1')
+    slice.commands.send(null)
+    await slice.commands.whenIdle()
+    const sid = slice.getState().activeId
+    assert.ok(sid)
+
+    slice.commands.setDraft(sid, 'Question 2')
+    slice.commands.send(sid)
+    await slice.commands.whenIdle()
+
+    // Turn 2 round 1 stripped Turn 1's historical thinking.
+    assert.equal(JSON.stringify(seenRequests[1]?.messages).includes('OLD_TURN_THOUGHT'), false)
+    // Turn 2 round 2 kept in-progress tool-loop thinking while still excluding Turn 1's historical thinking.
+    assert.equal(JSON.stringify(seenRequests[2]?.messages).includes('OLD_TURN_THOUGHT'), false)
+    assert.equal(JSON.stringify(seenRequests[2]?.messages).includes('IN_LOOP_THOUGHT'), true)
+
+    // Turn 3 refusal drops both thinking and text blocks.
+    slice.commands.setDraft(sid, 'Refusal prompt')
+    slice.commands.send(sid)
+    await slice.commands.whenIdle()
+    const refused = slice.getChatMessages(sid).at(-1) as AssistantMessage
+    assert.equal(refused.stopReason, 'refusal')
+    assert.deepEqual(refused.blocks, [])
 
     slice.dispose()
   })

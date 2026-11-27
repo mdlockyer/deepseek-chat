@@ -13,8 +13,6 @@ import {
   type ModelProvider,
 } from '@deepseek-chat/lib-agent'
 import type { ToolRunContext } from '@deepseek-chat/lib-tools'
-import { ASK_USER_TOOL_NAME } from '@deepseek-chat/slice-ask-user'
-import { POST_TOOL_NAME, WAIT_TOOL_NAME } from '@deepseek-chat/slice-subagents'
 import { memoryStore } from '@deepseek-chat/test-support'
 import { COMPOSITION_PROMPT_NOTES } from '../runtime.js'
 import { createTestRuntime as createAppRuntime } from './testRuntime.js'
@@ -47,13 +45,13 @@ describe('app wiring: composed ToolRegistry', () => {
     assert.ok(names.includes('present_file'))
     assert.ok(names.includes('edit_file'))
     assert.ok(names.includes('read_file'))
-    assert.ok(names.includes(ASK_USER_TOOL_NAME))
+    assert.ok(names.includes('ask_user'))
     assert.ok(names.includes('web_search'))
     assert.ok(names.includes('web_scrape'))
     assert.ok(names.includes('research'))
     assert.ok(names.includes('python'))
-    assert.ok(names.includes(WAIT_TOOL_NAME))
-    assert.ok(names.includes(POST_TOOL_NAME))
+    assert.ok(names.includes('wait'))
+    assert.ok(names.includes('post'))
     // On web (no desktop browserHost), browser tools are not declared.
     assert.ok(!names.some((name) => name.startsWith('browser_')))
 
@@ -76,7 +74,7 @@ describe('app wiring: composed ToolRegistry', () => {
     assert.equal(tools.effectOf('present_file'), 'artifact')
     assert.equal(tools.effectOf('edit_file'), 'artifact')
     assert.equal(tools.effectOf('python'), 'session')
-    assert.equal(tools.effectOf(ASK_USER_TOOL_NAME), 'interactive')
+    assert.equal(tools.effectOf('ask_user'), 'interactive')
     assert.equal(tools.effectOf('browser_click'), 'session')
     assert.equal(tools.effectOf('unknown_tool'), 'session')
     runtime.dispose()
@@ -90,7 +88,7 @@ describe('app wiring: composed ToolRegistry', () => {
     const ask1 = runtime.tools.run(
       {
         id: 'ask-1',
-        name: ASK_USER_TOOL_NAME,
+        name: 'ask_user',
         input: {
           questions: [
             {
@@ -114,7 +112,7 @@ describe('app wiring: composed ToolRegistry', () => {
     const ask2 = runtime.tools.run(
       {
         id: 'ask-2',
-        name: ASK_USER_TOOL_NAME,
+        name: 'ask_user',
         input: { questions: [{ id: 'tone', header: 'Tone', question: 'What tone?' }] },
       },
       makeContext()
@@ -128,7 +126,7 @@ describe('app wiring: composed ToolRegistry', () => {
     const ask3 = runtime.tools.run(
       {
         id: 'ask-3',
-        name: ASK_USER_TOOL_NAME,
+        name: 'ask_user',
         input: { questions: [{ id: 'a', header: 'A', question: 'Pick one?' }] },
       },
       makeContext({ signal: controller.signal })

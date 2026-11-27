@@ -2,26 +2,10 @@ import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { classifyApiError, type ModelProvider } from '@deepseek-chat/lib-agent'
-import { createToolRegistry, type ToolCapability } from '@deepseek-chat/lib-tools'
 import { memoryStore } from '@deepseek-chat/test-support'
-import {
-  buildReplyView,
-  createIndexedDbSessionStore,
-  type AssistantMessage,
-  type Session,
-} from '@deepseek-chat/slice-conversations'
+import { createIndexedDbSessionStore, type Session } from '@deepseek-chat/slice-conversations'
 import { createTestSlice } from './harness.js'
 import { memorySessionStore } from './memorySessionStore.js'
-
-const reply = (blocks: AssistantMessage['blocks']): AssistantMessage => ({
-  id: 'a1',
-  role: 'assistant',
-  createdAt: 2_000,
-  model: null,
-  prefix: false,
-  status: 'done',
-  blocks,
-})
 
 describe('conversations: multi-instance isolation & dispose', () => {
   it('supports multiple isolated instances in the same process without cross-talk', async () => {
@@ -66,53 +50,19 @@ describe('conversations: multi-instance isolation & dispose', () => {
   })
 })
 
-describe('conversations: tool presentation delegates to ToolRegistry', () => {
-  it('summarizes tool steps through the owning capability presenter and stays generic without one', () => {
-    const customCap: ToolCapability = {
-      id: 'calc',
-      declareTools: () => [],
-      instructions: () => null,
-      handles: (name) => name === 'compute_sum',
-      effectOf: () => 'read',
-      run: async () => ({ content: '42', status: 'ok' }),
-      presenter: {
-        summarize: (_call, result) => ({
-          lane: 'math',
-          liveVerb: 'Computing',
-          detail: result?.content ?? 'working',
-          tally: { key: 'math', count: 1, label: (n) => `${n} calc` },
-        }),
-        renderActivity: () => null,
-      },
-    }
-    const registry = createToolRegistry([customCap])
-    const view = buildReplyView(
-      reply([
-        { type: 'tool_use', id: 'c1', name: 'compute_sum', input: { a: 20, b: 22 } },
-        { type: 'tool_result', tool_use_id: 'c1', capability: 'calc', content: '42', status: 'ok' },
-        { type: 'tool_use', id: 'c2', name: 'unknown_tool', input: {} },
-      ]),
-      false,
-      registry
-    )
-
-    assert.equal(view.steps[0]?.type, 'tool')
-    if (view.steps[0]?.type === 'tool') {
-      assert.equal(view.steps[0].summary?.lane, 'math')
-      assert.equal(view.steps[0].summary?.detail, '42')
-    }
-    assert.equal(view.steps[1]?.type, 'tool')
-    if (view.steps[1]?.type === 'tool') {
-      assert.equal(view.steps[1].summary, null)
-    }
-  })
-})
-
 describe('conversations: IndexedDB session store', () => {
-  it('saves, renames, reloads, and deletes sessions with orphaned blob detection', async () => {
+  it('saves, renames, reloads, and deletes sessions while protecting blobs still referenced by other sessions', async () => {
     const store = createIndexedDbSessionStore(`deepseek-sessions-test-${Date.now()}`)
-    const session = {
-      id: 's-idb',
+    const makeFile = (id: string, name: string) => ({
+      id,
+      serverId: null,
+      name,
+      size: 4,
+      isImage: false,
+      mimeType: 'text/plain',
+    })
+    const sessionA = {
+      id: 's-idb-a',
       title: 'Original',
       createdAt: 100,
       updatedAt: 200,
@@ -122,30 +72,47 @@ describe('conversations: IndexedDB session store', () => {
           id: 'u1',
           role: 'user' as const,
           content: 'hi',
-          files: [
-            {
-              id: 'blob-u1',
-              serverId: null,
-              name: 'doc.txt',
-              size: 4,
-              isImage: false,
-              mimeType: 'text/plain',
-            },
-          ],
+          files: [makeFile('blob-only-a', 'a.txt'), makeFile('blob-shared', 'shared.txt')],
           createdAt: 100,
         },
       ],
     }
+    const sessionB = {
+      id: 's-idb-b',
+      title: 'Sibling',
+      createdAt: 150,
+      updatedAt: 250,
+      rootMessageId: 'u2',
+      messages: [
+        {
+          id: 'u2',
+          role: 'user' as const,
+          content: 'hello',
+          files: [makeFile('blob-shared', 'shared.txt')],
+          createdAt: 150,
+        },
+      ],
+    }
 
-    await store.saveSession(session)
-    assert.equal((await store.loadSummaries()).length, 1)
-    await store.renameSession('s-idb', 'Renamed', true)
-    const reloaded = await store.loadSession('s-idb')
+    await store.saveSession(sessionA)
+    await store.saveSession(sessionB)
+    assert.equal((await store.loadSummaries()).length, 2)
+    await store.renameSession('s-idb-a', 'Renamed', true)
+    const reloaded = await store.loadSession('s-idb-a')
     assert.equal(reloaded?.title, 'Renamed')
     assert.equal(reloaded?.titleLocked, true)
 
-    const orphaned = await store.deleteSession('s-idb')
-    assert.deepEqual(orphaned, ['blob-u1'])
+    // Deleting session A must only orphan blob-only-a; blob-shared is still referenced by session B.
+    const orphanedAfterA = await store.deleteSession('s-idb-a')
+    assert.deepEqual(orphanedAfterA, ['blob-only-a'])
+    assert.deepEqual(
+      (await store.loadSummaries()).map((s) => s.id),
+      ['s-idb-b']
+    )
+
+    // Once session B is also deleted, blob-shared is now unreferenced and returned as orphaned.
+    const orphanedAfterB = await store.deleteSession('s-idb-b')
+    assert.deepEqual(orphanedAfterB, ['blob-shared'])
     assert.deepEqual(await store.loadSummaries(), [])
     store.close?.()
   })

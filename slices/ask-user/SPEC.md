@@ -21,8 +21,6 @@ Inspector card.
 | `run(input, { sessionId, signal })`              | Runs one `ask_user` invocation; always resolves.                                   |
 | `dispose()`                                      | Aborts any pending prompts and unsubscribes all Spine `EventLog` listeners.        |
 
-Pure exports: `ASK_USER_TOOL_NAME`.
-
 ## Behavioural invariants
 
 1. **Input validation.** Requires 1 to 4 question objects, each with a non-empty `question`.

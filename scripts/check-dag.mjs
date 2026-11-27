@@ -842,6 +842,76 @@ for (const fact of factDefinitions) {
   }
 }
 
+// 7. Strict slice entrypoint hygiene: every runtime value exported from slices/<name>/src/index.ts(x)
+//    must have at least one external production consumer (bans test-only internal exports).
+const extractValueExports = (source) => {
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+  const names = new Set()
+  for (const match of stripped.matchAll(
+    /\bexport\s+(?:const|let|var|function|async\s+function|class|abstract\s+class|enum)\s+([A-Za-z_$][\w$]*)\b/g
+  )) {
+    names.add(match[1])
+  }
+  for (const match of stripped.matchAll(/\bexport\s+\{([^}]*)\}/g)) {
+    for (const part of match[1].split(',')) {
+      const cleaned = part.trim()
+      if (!cleaned || /^type\s+/.test(cleaned)) {
+        continue
+      }
+      const exported = cleaned
+        .split(/\s+as\s+/)
+        .at(-1)
+        ?.trim()
+      if (exported) {
+        names.add(exported)
+      }
+    }
+  }
+  return [...names]
+}
+
+for (const [name, dir] of sliceDirs) {
+  const entryPath = ['index.ts', 'index.tsx']
+    .map((entry) => path.join(dir, 'src', entry))
+    .find((candidate) => fs.existsSync(candidate))
+  if (!entryPath) {
+    continue
+  }
+  const pkgName = `${SLICE_PKG_PREFIX}${name}`
+  const escapedPkg = pkgName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const importRe = new RegExp(
+    `\\bimport\\s+(?!type\\s)\\{([^}]+)\\}\\s+from\\s+['"]${escapedPkg}['"]`,
+    'g'
+  )
+  const importedByProd = new Set()
+  for (const { unit, text } of unitBodies) {
+    if (unit === `slice:${name}`) {
+      continue
+    }
+    const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+    for (const match of stripped.matchAll(importRe)) {
+      for (const part of match[1].split(',')) {
+        const cleaned = part.trim()
+        if (!cleaned || /^type\s+/.test(cleaned)) {
+          continue
+        }
+        const orig = cleaned.split(/\s+as\s+/)[0]?.trim()
+        if (orig) {
+          importedByProd.add(orig)
+        }
+      }
+    }
+  }
+  for (const sym of extractValueExports(fs.readFileSync(entryPath, 'utf8'))) {
+    if (!importedByProd.has(sym)) {
+      fail(
+        'ENTRY-HYGIENE',
+        `slice "${name}" entrypoint ${rel(entryPath)} exports value "${sym}" with zero production consumers outside the slice; never export internals for tests`
+      )
+    }
+  }
+}
+
 if (errors.length > 0) {
   process.stderr.write(
     `CSA boundary check FAILED (${errors.length} violation(s)):\n${errors

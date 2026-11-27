@@ -29,12 +29,18 @@ const cssLoader = {
 const STREAM_TRACE_MAX_BYTES = 64 * 1024
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
+export type StreamTraceRequest = Pick<IncomingMessage, 'method' | 'on' | 'destroy'> & {
+  readonly socket: { readonly remoteAddress?: string }
+}
+
+export type StreamTraceResponse = Pick<ServerResponse, 'statusCode' | 'setHeader' | 'end'>
+
 /**
  * 开发诊断端点：开发服务器监听所有网卡，只接受本机的 POST，请求体须为不超过上限的 JSON，
  * 作为一行交给 `append`。
  */
 export const createStreamTraceHandler =
-  (append: (line: string) => void) => (req: IncomingMessage, res: ServerResponse) => {
+  (append: (line: string) => void) => (req: StreamTraceRequest, res: StreamTraceResponse) => {
     const reply = (status: number) => {
       res.statusCode = status
       res.end()

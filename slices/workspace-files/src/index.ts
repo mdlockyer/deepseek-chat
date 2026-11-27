@@ -47,20 +47,6 @@ export type { PreviewHost, WorkspaceViews } from './context.js'
 export type { PreviewViewMode, SessionPreviewState } from './state.js'
 export type { FileToolDefinition, PreviewToolRunResult } from './tools.js'
 export type { FileRecord } from './workspace.js'
-/** File-format rules (pure): MIME inference, preview kind, highlight language, CSV/TSV parsing. */
-export {
-  classifyPreviewKind,
-  getCodeLanguage,
-  inferMimeType,
-  parseDelimitedText,
-  supportsPreviewToggle,
-} from './fileKinds.js'
-export {
-  collectWorkspaceArtifacts,
-  makeArtifactKey,
-  makeUploadPreviewKey,
-  normalizeWorkspacePath,
-} from './workspace.js'
 
 export type WorkspaceFilesDeps = {
   readonly log: EventLog

@@ -10,12 +10,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { ToolCapability } from '@deepseek-chat/lib-tools'
-import {
-  buildActivityTimeline,
-  buildReplyView,
-  buildTurnWorkStrip,
-} from '@deepseek-chat/slice-conversations'
-import { readArchive, readEntry } from '@deepseek-chat/slice-history-backup'
 import type { BrowserControlTakenOver } from '@deepseek-chat/spine/facts/browser'
 import type {
   ActiveSessionChanged,
@@ -413,46 +407,47 @@ describe('SSA Proof 3: Zero-touch drop-in synthetic capability slice', () => {
       assert.fail()
     }
 
-    // 3. Work Strip uses drop-in presenter tally with zero knowledge of calculator.
-    const view = buildReplyView(reply, false, runtime.tools)
-    const strip = buildTurnWorkStrip(reply, view, false, Date.now(), false, true)
-    assert.equal(strip.mode, 'settled')
-    if (strip.mode === 'settled') {
-      assert.match(strip.label, /1 calc/)
-    }
+    // 3. ToolRegistry exposes the drop-in presenter and conversations exposes the turn snapshot.
+    const toolUseBlock = reply.blocks.find((b) => b.type === 'tool_use')
+    const toolResultBlock = reply.blocks.find((b) => b.type === 'tool_result')
+    assert.ok(toolUseBlock && toolUseBlock.type === 'tool_use')
+    assert.ok(toolResultBlock && toolResultBlock.type === 'tool_result')
+    const summary = runtime.tools
+      .presenterFor('calculator', 'calculate')
+      ?.summarize(toolUseBlock, toolResultBlock, { streaming: false })
+    assert.equal(summary?.lane, 'calculator')
+    assert.equal(summary?.tally?.label(1), '1 calc')
 
-    // 4. Activity Inspector builds a custom lane from drop-in presenter.
     const snap = runtime.slices.conversations.getTurnSnapshot(sid, reply.id)
     assert.ok(snap)
-    const timeline = buildActivityTimeline(snap, runtime.tools.presenterFor, Date.now())
-    assert.equal(timeline.phases.length, 1)
-    assert.equal(timeline.phases[0]?.type, 'lane')
-    if (timeline.phases[0]?.type === 'lane') {
-      assert.equal(timeline.phases[0].lane, 'calculator')
-      assert.equal(timeline.phases[0].entries[0]?.result?.content, '42')
-    }
+    assert.ok(snap.blocks.some((b) => b.type === 'tool_result' && b.content === '42'))
 
-    // 5. History Backup calls drop-in serializeForArchive for v3 ZIP export.
+    // 4. History Backup calls drop-in serializeForArchive and round-trips through clear + import.
     assert.ok(runtime.slices.historyBackup)
     const exported = await runtime.slices.historyBackup.exportHistory()
     const zipFile = new File([exported.blob], exported.name, { type: 'application/zip' })
-    let sessionText: string | null = null
-    for await (const entry of readArchive(zipFile)) {
-      const entryBlob = await readEntry(entry)
-      if (entry.path === `chat_sessions/${sid}.json`) {
-        sessionText = await entryBlob.text()
-      }
+    await runtime.slices.historyBackup.clearHistory()
+    assert.equal(runtime.slices.conversations.getState().sessions.length, 0)
+    const restoredCount = await runtime.slices.historyBackup.importHistory(zipFile)
+    assert.equal(restoredCount, 1)
+    runtime.slices.conversations.commands.selectSession(sid)
+    for (
+      let i = 0;
+      i < 50 && runtime.slices.conversations.getChatMessages(sid).length === 0;
+      i += 1
+    ) {
+      await Promise.resolve()
     }
-    assert.ok(sessionText, 'exported ZIP contains the session JSON')
-    const sessionJson = JSON.parse(sessionText) as {
-      messages: { fragments: { type: string; content?: string }[] }[]
-    }
-    const responseText = sessionJson.messages
-      .flatMap((m) => m.fragments)
-      .filter((f) => f.type === 'RESPONSE')
-      .map((f) => f.content ?? '')
-      .join('\n')
-    assert.match(responseText, /Calculated 6 \* 7 = 42/)
+    const restoredReply = runtime.slices.conversations.getChatMessages(sid).at(-1)
+    assert.equal(restoredReply?.role, 'assistant')
+    const restoredText =
+      restoredReply?.role === 'assistant'
+        ? restoredReply.blocks
+            .filter((b) => b.type === 'text')
+            .map((b) => b.text)
+            .join('\n')
+        : ''
+    assert.match(restoredText, /Calculated 6 \* 7 = 42/)
 
     // 6. Session deletion cleans up drop-in state via Spine SessionDeleted fact.
     await runtime.slices.conversations.commands.removeSession(sid)

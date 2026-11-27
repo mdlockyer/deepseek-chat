@@ -288,12 +288,19 @@ describe('conversations store: compaction triggers (manual, turnStart, betweenRo
     const sid = slice.getState().activeId
     assert.ok(sid)
 
-    // Turn 2: compaction triggers on turnStart, returns invalid "OK" -> warns & continues with original history!
+    // Turn 2: compaction triggers on turnStart, returns invalid "OK" -> warns, keeps original history, and completes!
     slice.commands.setDraft(sid, 'Turn 2 question')
     slice.commands.send(sid)
     await slice.commands.whenIdle()
     assert.equal(slice.getChatCheckpoints(sid).length, 0)
     assert.ok(notices.length >= 1)
+    const turn2Reply = slice.getChatMessages(sid).at(-1)
+    assert.equal(turn2Reply?.role, 'assistant')
+    assert.equal(turn2Reply.status, 'done')
+    const turn2Req = calls.at(-1)
+    assert.ok(turn2Req)
+    assert.ok(JSON.stringify(turn2Req.messages).includes('Turn 1 question'))
+    assert.ok(JSON.stringify(turn2Req.messages).includes('Turn 2 question'))
 
     // Turn 3: compaction triggers on turnStart again, now succeeds -> rides cache prefix, preserves Turn 3 verbatim!
     slice.commands.setDraft(sid, 'Turn 3 pending question')
@@ -455,6 +462,76 @@ describe('conversations store: compaction triggers (manual, turnStart, betweenRo
     const reply3 = slice.getChatMessages(sid).at(-1)
     assert.equal(reply3?.role, 'assistant')
     assert.equal(reply3.status, 'error')
+
+    slice.dispose()
+  })
+
+  it('triggers fit compaction when estimated context exceeds window ceiling and isolates checkpoints across sibling branches', async () => {
+    let normalTurn = 0
+    const { provider, calls } = makeTinyProvider((body) => {
+      const last = body.messages.at(-1)
+      const isCompact =
+        last?.role === 'user' &&
+        JSON.stringify(last.content).includes('From the app harness, not the user:')
+      if (isCompact) {
+        return emit(textStream(VALID_SUMMARY))
+      }
+      normalTurn += 1
+      return emit(
+        textStream('Acknowledged.', {
+          // Turn 1 reports usage (14,500) above the 16K window hard fit ceiling -> Turn 2 triggers `fit`.
+          input_tokens: normalTurn === 1 ? 14_200 : 300,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+          output_tokens: normalTurn === 1 ? 300 : 20,
+        })
+      )
+    })
+
+    const slice = createTestSlice({ provider, autoTitle: false })
+    await slice.commands.init()
+
+    slice.commands.setDraft(null, 'Turn 1 setup context to compact')
+    assert.equal(slice.commands.send(null), true)
+    await slice.commands.whenIdle()
+    const sid = slice.getState().activeId
+    assert.ok(sid)
+
+    slice.commands.setDraft(sid, 'Turn 2 triggers fit compaction')
+    assert.equal(slice.commands.send(sid), true)
+    await slice.commands.whenIdle()
+
+    const cps = slice.getChatCheckpoints(sid)
+    assert.equal(cps.length, 1)
+    assert.equal(cps[0]?.trigger, 'fit')
+
+    // Branch A follow-ups emit byte-identical checkpoint prefix (KV-cache stability).
+    slice.commands.setDraft(sid, 'Branch A follow-up 1')
+    assert.equal(slice.commands.send(sid), true)
+    await slice.commands.whenIdle()
+    const prefixA1 = calls.at(-1)?.messages[0]?.content
+
+    slice.commands.setDraft(sid, 'Branch A follow-up 2')
+    assert.equal(slice.commands.send(sid), true)
+    await slice.commands.whenIdle()
+    const prefixA2 = calls.at(-1)?.messages[0]?.content
+    assert.equal(prefixA1, cps[0]?.renderedWireText)
+    assert.equal(prefixA2, prefixA1, 'checkpoint wire prefix stays byte-identical across turns')
+
+    // Editing Turn 1 forks to Branch B: Branch A's checkpoint must NOT leak onto Branch B.
+    const firstUser = slice.getChatMessages(sid)[0]
+    assert.equal(firstUser?.role, 'user')
+    assert.equal(slice.commands.edit(sid, firstUser.id, 'Fresh Branch B question'), true)
+    await slice.commands.whenIdle()
+
+    const branchBReq = calls.at(-1)
+    assert.ok(branchBReq)
+    assert.equal(
+      JSON.stringify(branchBReq.messages).includes('<conversation_checkpoint>'),
+      false,
+      'Branch A checkpoint must not apply to sibling Branch B'
+    )
+    assert.ok(JSON.stringify(branchBReq.messages).includes('Fresh Branch B question'))
 
     slice.dispose()
   })

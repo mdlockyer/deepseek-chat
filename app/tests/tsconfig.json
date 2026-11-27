@@ -11,9 +11,6 @@
       "path": "../tsconfig.core.json"
     },
     {
-      "path": "../../tsconfig.node.json"
-    },
-    {
       "path": "../../test-support"
     },
     {

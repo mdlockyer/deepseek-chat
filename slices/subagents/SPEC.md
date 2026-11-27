@@ -16,8 +16,6 @@ reply-wide child citation renumbering, Activity Inspector rendering, and v3 arch
 | `capability` | `ToolCapability` declaring `wait` + `post` when any spawn profile is active, running spawn/wait/post, providing `turnHooks`, `presenter`, and `serializeForArchive`. |
 | `dispose()`  | Aborts every live child across all active replies and clears runtime state.                                                                                          |
 
-Pure exports: `POST_TOOL_NAME`, `WAIT_TOOL_NAME`.
-
 ## Behavioural invariants
 
 1. **Read-only & depth 1.** Children receive only `read` tools named in their profile (never another

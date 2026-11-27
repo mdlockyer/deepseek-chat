@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { ToolEffect, ToolRunResult } from '@deepseek-chat/lib-tools'
-import { buildReplyView, type StreamTrace } from '@deepseek-chat/slice-conversations'
+import type { StreamTrace } from '@deepseek-chat/slice-conversations'
 import { createStoreEnv, seeded, type ApiReply, type ApiRequest } from './store_harness.js'
 
 const EFFECTS: Record<string, ToolEffect> = {
@@ -327,17 +327,22 @@ describe('conversations store: the tool-call loop', () => {
     const requestsBefore = env.requests.length
     await turn('concurrent citation check')
     const reply = lastReply()
-    const view = buildReplyView(reply, false, env.tools)
-
-    assert.deepEqual(
-      view.sources.map((s) => [s.index, s.url]),
-      [
-        [1, 'https://a.example'],
-        [2, 'https://b.example'],
-        [3, 'https://scraped.example'],
-        [4, 'https://c.example'],
-      ]
-    )
+    const seenUrls: string[] = []
+    for (const block of reply.blocks) {
+      if (block.type === 'tool_result' && block.sources) {
+        for (const src of block.sources) {
+          if (!seenUrls.includes(src.url)) {
+            seenUrls.push(src.url)
+          }
+        }
+      }
+    }
+    assert.deepEqual(seenUrls, [
+      'https://a.example',
+      'https://b.example',
+      'https://scraped.example',
+      'https://c.example',
+    ])
 
     const followUp = env.requests[requestsBefore + 1]
     assert.ok(followUp)

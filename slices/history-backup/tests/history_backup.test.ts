@@ -2,18 +2,96 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import type { BlobEntry } from '@deepseek-chat/spine/ports'
 import { memoryBlobStore, memoryNoticePort } from '@deepseek-chat/test-support'
-import {
-  ArchiveError,
-  BackupError,
-  createHistoryBackupSlice,
-  readArchive,
-  readEntry,
-  readSessionFile,
-  toLocalSession,
-  toSessionFile,
-  writeArchive,
-  type BackupSession,
-} from '@deepseek-chat/slice-history-backup'
+import { createHistoryBackupSlice, type BackupSession } from '@deepseek-chat/slice-history-backup'
+
+// ---------- test-local minimal ZIP builder (stored entries + real CRC32) ----------
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i += 1) {
+    let c = i
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    }
+    table[i] = c >>> 0
+  }
+  return table
+})()
+
+const crc32 = (bytes: Uint8Array): number => {
+  let c = 0xffffffff
+  for (let i = 0; i < bytes.length; i += 1) {
+    c = (CRC_TABLE[(c ^ (bytes[i] ?? 0)) & 0xff] ?? 0) ^ (c >>> 8)
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
+
+/** Builds a valid uncompressed ZIP File directly in tests without importing slice codec internals. */
+const buildTestZip = (
+  entries: readonly { readonly name: string; readonly content: string | Uint8Array }[],
+  fileName = 'test.zip'
+): File => {
+  const encoder = new TextEncoder()
+  const localParts: Uint8Array[] = []
+  const centralParts: Uint8Array[] = []
+  let offset = 0
+
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.name)
+    const dataBytes =
+      typeof entry.content === 'string' ? encoder.encode(entry.content) : entry.content
+    const crc = crc32(dataBytes)
+
+    const local = new Uint8Array(30 + nameBytes.length)
+    const lv = new DataView(local.buffer)
+    lv.setUint32(0, 0x04034b50, true)
+    lv.setUint16(4, 20, true)
+    lv.setUint16(6, 0x0800, true) // UTF-8
+    lv.setUint16(8, 0, true) // stored
+    lv.setUint32(14, crc, true)
+    lv.setUint32(18, dataBytes.length, true)
+    lv.setUint32(22, dataBytes.length, true)
+    lv.setUint16(26, nameBytes.length, true)
+    local.set(nameBytes, 30)
+    localParts.push(local, dataBytes)
+
+    const central = new Uint8Array(46 + nameBytes.length)
+    const cv = new DataView(central.buffer)
+    cv.setUint32(0, 0x02014b50, true)
+    cv.setUint16(4, 20, true)
+    cv.setUint16(6, 20, true)
+    cv.setUint16(8, 0x0800, true)
+    cv.setUint16(10, 0, true)
+    cv.setUint32(16, crc, true)
+    cv.setUint32(20, dataBytes.length, true)
+    cv.setUint32(24, dataBytes.length, true)
+    cv.setUint16(28, nameBytes.length, true)
+    cv.setUint32(42, offset, true)
+    central.set(nameBytes, 46)
+    centralParts.push(central)
+
+    offset += local.length + dataBytes.length
+  }
+
+  const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0)
+  const eocd = new Uint8Array(22)
+  const ev = new DataView(eocd.buffer)
+  ev.setUint32(0, 0x06054b50, true)
+  ev.setUint16(8, entries.length, true)
+  ev.setUint16(10, entries.length, true)
+  ev.setUint32(12, centralSize, true)
+  ev.setUint32(16, offset, true)
+
+  const out = new Uint8Array(offset + centralSize + eocd.length)
+  let pos = 0
+  for (const part of [...localParts, ...centralParts, eocd]) {
+    out.set(part, pos)
+    pos += part.length
+  }
+  return new File([out], fileName, { type: 'application/zip' })
+}
+
+// ---------- fixtures & helpers ----------
 
 const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
 
@@ -61,8 +139,58 @@ const makeSession = (
   ],
 })
 
-describe('slice-history-backup: round-trip export, import, clear, and custom serializer', () => {
-  it('exports, re-imports, preserves images, delegates tool serialization, and clears cleanly', async () => {
+const seeded = (seed: number) => {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+const IMAGE_FIXTURES: readonly {
+  readonly mime: string
+  readonly ext: string
+  readonly header: readonly number[]
+}[] = [
+  { mime: 'image/png', ext: 'png', header: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
+  { mime: 'image/jpeg', ext: 'jpg', header: [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10] },
+  { mime: 'image/gif', ext: 'gif', header: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61] },
+  {
+    mime: 'image/webp',
+    ext: 'webp',
+    header: [0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50],
+  },
+]
+
+const visibleBranchOf = (session: BackupSession) => {
+  const byId = new Map(session.messages.map((m) => [m.id, m]))
+  const items: { role: 'user' | 'assistant'; text: string }[] = []
+  let current = session.rootMessageId ? byId.get(session.rootMessageId) : undefined
+  const seen = new Set<string>()
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id)
+    if (current.role === 'user') {
+      items.push({ role: 'user', text: current.content })
+    } else {
+      const text = current.blocks
+        .filter((b) => b.type === 'text')
+        .map((b) => b.text)
+        .join('')
+      items.push({ role: 'assistant', text })
+    }
+    const nextId = current.selectedChildId
+    current = nextId ? byId.get(nextId) : undefined
+  }
+  return items
+}
+
+// ---------- tests ----------
+
+describe('slice-history-backup: round-trip export, import, clear, custom & unknown tool serialization', () => {
+  it('exports, clears, re-imports images + custom tool blocks + unknown-tool fenced Markdown fallback, and guards pre-flight failures', async () => {
     const blobs = memoryBlobStore([
       { id: 'img-1', blob: new Blob([pngHeader], { type: 'image/png' }) },
     ])
@@ -71,6 +199,8 @@ describe('slice-history-backup: round-trip export, import, clear, and custom ser
         { type: 'text', text: 'Before tool.' },
         { type: 'tool_use', id: 'c1', name: 'calc', input: { expr: '6*7' } },
         { type: 'tool_result', tool_use_id: 'c1', content: '42', status: 'ok' },
+        { type: 'tool_use', id: 'c2', name: 'unknown_tool', input: { code: 'x = 1' } },
+        { type: 'tool_result', tool_use_id: 'c2', content: 'mystery-out', status: 'ok' },
         { type: 'text', text: 'After tool.' },
       ]),
     ]
@@ -106,12 +236,10 @@ describe('slice-history-backup: round-trip export, import, clear, and custom ser
     const exported = await slice.exportHistory()
     assert.equal(exported.name, 'deepseek_data-2026-11-24.zip')
 
-    // Clear all history first
     await slice.clearHistory()
     assert.equal(sessions.length, 0)
     assert.equal(await blobs.get('img-1'), undefined)
 
-    // Re-import the exported ZIP
     const importedCount = await slice.importHistory(
       new File([exported.blob], exported.name, { type: 'application/zip' })
     )
@@ -133,6 +261,9 @@ describe('slice-history-backup: round-trip export, import, clear, and custom ser
         .map((b) => b.text)
         .join('')
       assert.match(text, /```calc\n6\*7 = 42\n```/)
+      // Unrecognized tool falls back gracefully to fenced Markdown containing code input & text output.
+      assert.match(text, /```\nx = 1\n```/)
+      assert.match(text, /```text\nmystery-out\n```/)
     }
 
     // Rejects invalid ZIP before invoking replaceHistory
@@ -150,8 +281,7 @@ describe('slice-history-backup: round-trip export, import, clear, and custom ser
     })
     await assert.rejects(
       () => guardSlice.importHistory(new File(['not a zip'], 'bad.zip')),
-      (error: unknown) =>
-        error instanceof BackupError && guardSlice.historyErrorText(error) !== null
+      (error: unknown) => guardSlice.historyErrorText(error) !== null
     )
     assert.equal(replaceCalled, false)
 
@@ -159,136 +289,106 @@ describe('slice-history-backup: round-trip export, import, clear, and custom ser
     guardSlice.dispose()
   })
 
-  it('keeps pure zip and session codecs working within bounds', async () => {
-    const session = makeSession('s1', 'Pure', [
-      { type: 'tool_use', id: 'c1', name: 'unknown_tool', input: { code: 'x = 1' } },
-      { type: 'tool_result', tool_use_id: 'c1', content: 'ok', status: 'ok' },
-    ])
-    const exported = toSessionFile(session, () => null)
-    const local = toLocalSession(readSessionFile(exported))
-    assert.equal(local.session.id, 's1')
+  it('imports TOOL_SEARCH and TOOL_OPEN as client web-research blocks with sources and ignores legacy READ_LINK and TOOL_FIND', async () => {
+    const blobs = memoryBlobStore()
+    let importedSessions: BackupSession[] = []
+    const slice = createHistoryBackupSlice({
+      blobs,
+      sessions: {
+        snapshotForExport: () => ({ summaries: [], loadSession: async () => undefined }),
+        replaceHistory: async (prepare) => {
+          const next = await prepare()
+          importedSessions = [...next.sessions]
+          return importedSessions.length
+        },
+        useState: () => ({ replacing: false, empty: true }),
+      },
+    })
 
-    const zip = await writeArchive([
-      { name: 'manifest.json', blob: new Blob(['{"export_format_version":3}']) },
-      { name: 'note.txt', blob: new Blob(['hello']) },
-    ])
-    const entries: Record<string, string> = {}
-    for await (const entry of readArchive(new File([zip], 'test.zip'), {
-      maxEntryBytes: 64,
-      maxTotalBytes: 128,
-    })) {
-      entries[entry.path] = await (await readEntry(entry)).text()
+    const legacySession = {
+      id: 'legacy-search-session',
+      title: 'Research Archive',
+      pinned: false,
+      current_message_id: 2,
+      inserted_at: '2026-04-01T00:00:00.000Z',
+      updated_at: '2026-04-01T00:01:00.000Z',
+      messages: [
+        {
+          id: 1,
+          parent_id: null,
+          role: 'USER',
+          status: 'FINISHED',
+          thinking_enabled: false,
+          search_enabled: true,
+          accumulated_token_usage: 0,
+          inserted_at: '2026-04-01T00:00:00.000Z',
+          fragments: [{ type: 'REQUEST', content: 'Find specs' }],
+        },
+        {
+          id: 2,
+          parent_id: 1,
+          role: 'ASSISTANT',
+          status: 'FINISHED',
+          thinking_enabled: false,
+          search_enabled: true,
+          accumulated_token_usage: 120,
+          inserted_at: '2026-04-01T00:00:10.000Z',
+          fragments: [
+            {
+              type: 'TOOL_SEARCH',
+              status: 'FINISHED',
+              queries: ['standard messages api'],
+              results: [
+                {
+                  url: 'https://docs.example/api',
+                  title: 'Messages API',
+                  snippet: 'Standard schema',
+                  published_at: null,
+                  site_name: 'docs.example',
+                  site_icon: null,
+                },
+              ],
+            },
+            {
+              type: 'TOOL_OPEN',
+              status: 'FINISHED',
+              url: 'https://docs.example/guide',
+              title: 'Guide',
+              snippet: '',
+              site_name: 'docs.example',
+              published_at: null,
+            },
+            { type: 'TOOL_FIND', status: 'FINISHED', pattern: 'ignored' },
+            {
+              type: 'READ_LINK',
+              results: [{ url: 'https://legacy.example', title: 'Legacy', signature: 'sig' }],
+            },
+            { type: 'RESPONSE', content: 'Done.' },
+          ],
+        },
+      ],
     }
-    assert.equal(entries['note.txt'], 'hello')
 
-    await assert.rejects(async () => {
-      for await (const entry of readArchive(new File([zip], 'test.zip'), { maxEntryBytes: 2 })) {
-        await readEntry(entry)
-      }
-    }, ArchiveError)
-
-    // Cumulative maxTotalBytes cap
-    const multiZip = await writeArchive([
-      { name: 'a.txt', blob: new Blob(['a'.repeat(40)]) },
-      { name: 'b.txt', blob: new Blob(['b'.repeat(40)]) },
-    ])
-    await assert.rejects(async () => {
-      for await (const entry of readArchive(new File([multiZip], 'multi.zip'), {
-        maxEntryBytes: 50,
-        maxTotalBytes: 60,
-      })) {
-        await readEntry(entry)
-      }
-    }, ArchiveError)
-
-    // Path traversal rejection
-    const original = 'safe/name.txt'
-    const traversal = '../escape.txt'
-    const bytes = new Uint8Array(
-      await (await writeArchive([{ name: original, blob: new Blob(['{}']) }])).arrayBuffer()
-    )
-    const from = new TextEncoder().encode(original)
-    const to = new TextEncoder().encode(traversal)
-    for (let i = 0; i <= bytes.length - from.length; i++) {
-      if (from.every((b, j) => bytes[i + j] === b)) {
-        bytes.set(to, i)
-      }
-    }
-    await assert.rejects(async () => {
-      for await (const entry of readArchive(new File([bytes], 'traversal.zip'))) {
-        await readEntry(entry)
-      }
-    }, ArchiveError)
-  })
-
-  it('imports TOOL_SEARCH and TOOL_OPEN as client web-research blocks with sources and ignores legacy READ_LINK and TOOL_FIND', () => {
-    const local = toLocalSession(
-      readSessionFile({
-        id: 'legacy-search-session',
-        title: 'Research Archive',
-        pinned: false,
-        current_message_id: 2,
-        inserted_at: '2026-04-01T00:00:00.000Z',
-        updated_at: '2026-04-01T00:01:00.000Z',
-        messages: [
+    const zip = buildTestZip([
+      { name: 'manifest.json', content: JSON.stringify({ export_format_version: 3 }) },
+      { name: 'chat_sessions/legacy-search-session.json', content: JSON.stringify(legacySession) },
+      {
+        name: 'chat_session_index.json',
+        content: JSON.stringify([
           {
-            id: 1,
-            parent_id: null,
-            role: 'USER',
-            status: 'FINISHED',
-            thinking_enabled: false,
-            search_enabled: true,
-            accumulated_token_usage: 0,
+            id: 'legacy-search-session',
+            title: 'Research Archive',
+            pinned: false,
+            message_count: 2,
             inserted_at: '2026-04-01T00:00:00.000Z',
-            fragments: [{ type: 'REQUEST', content: 'Find specs' }],
+            updated_at: '2026-04-01T00:01:00.000Z',
           },
-          {
-            id: 2,
-            parent_id: 1,
-            role: 'ASSISTANT',
-            status: 'FINISHED',
-            thinking_enabled: false,
-            search_enabled: true,
-            accumulated_token_usage: 120,
-            inserted_at: '2026-04-01T00:00:10.000Z',
-            fragments: [
-              {
-                type: 'TOOL_SEARCH',
-                status: 'FINISHED',
-                queries: ['standard messages api'],
-                results: [
-                  {
-                    url: 'https://docs.example/api',
-                    title: 'Messages API',
-                    snippet: 'Standard schema',
-                    published_at: null,
-                    site_name: 'docs.example',
-                    site_icon: null,
-                  },
-                ],
-              },
-              {
-                type: 'TOOL_OPEN',
-                status: 'FINISHED',
-                url: 'https://docs.example/guide',
-                title: 'Guide',
-                snippet: '',
-                site_name: 'docs.example',
-                published_at: null,
-              },
-              { type: 'TOOL_FIND', status: 'FINISHED', pattern: 'ignored' },
-              {
-                type: 'READ_LINK',
-                results: [{ url: 'https://legacy.example', title: 'Legacy', signature: 'sig' }],
-              },
-              { type: 'RESPONSE', content: 'Done.' },
-            ],
-          },
-        ],
-      })
-    )
+        ]),
+      },
+    ])
+    assert.equal(await slice.importHistory(zip), 1)
 
-    const assistantMsg = local.session.messages[1]
+    const assistantMsg = importedSessions[0]?.messages[1]
     assert.equal(assistantMsg?.role, 'assistant')
     if (assistantMsg?.role === 'assistant') {
       assert.deepEqual(
@@ -308,57 +408,18 @@ describe('slice-history-backup: round-trip export, import, clear, and custom ser
         assert.equal(openResult.sources?.[0]?.url, 'https://docs.example/guide')
       }
     }
+    slice.dispose()
   })
 })
 
-const seeded = (seed: number) => {
-  let a = seed >>> 0
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0
-    let t = a
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
+describe('slice-history-backup: randomized round-trip (non-last branches), hostile ZIP guards, & queue serialization (SPEC 1-5)', () => {
+  it('preserves multi-session trees, non-last active branches, assistant text, and exact image bytes/MIME across randomized export-clear-import cycles', async () => {
+    let sawNonLastSelectedBranch = false
 
-const IMAGE_FIXTURES: readonly {
-  readonly mime: string
-  readonly ext: string
-  readonly header: readonly number[]
-}[] = [
-  { mime: 'image/png', ext: 'png', header: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
-  { mime: 'image/jpeg', ext: 'jpg', header: [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10] },
-  { mime: 'image/gif', ext: 'gif', header: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61] },
-  {
-    mime: 'image/webp',
-    ext: 'webp',
-    header: [0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50],
-  },
-]
-
-const visiblePromptsOf = (session: BackupSession): string[] => {
-  const byId = new Map(session.messages.map((m) => [m.id, m]))
-  const prompts: string[] = []
-  let current = session.rootMessageId ? byId.get(session.rootMessageId) : undefined
-  const seen = new Set<string>()
-  while (current && !seen.has(current.id)) {
-    seen.add(current.id)
-    if (current.role === 'user') {
-      prompts.push(current.content)
-    }
-    const nextId = current.selectedChildId
-    current = nextId ? byId.get(nextId) : undefined
-  }
-  return prompts
-}
-
-describe('slice-history-backup: randomized round-trip, hostile ZIP guard, & queue serialization (SPEC 1-4)', () => {
-  it('preserves multi-session trees, visible branches, and exact image bytes/MIME across randomized export-clear-import cycles', async () => {
     for (let seed = 1; seed <= 20; seed += 1) {
       const rand = seeded(seed * 919 + 17)
       const nextInt = (max: number) => Math.floor(rand() * max)
-      const sessionCount = nextInt(5) // 0..4 sessions
+      const sessionCount = 1 + nextInt(3)
       const expectedBlobs = new Map<string, { bytes: Uint8Array; mime: string }>()
       const initialSessions: BackupSession[] = []
 
@@ -378,14 +439,18 @@ describe('slice-history-backup: randomized round-trip, hostile ZIP guard, & queu
         const turns = 1 + nextInt(3)
 
         for (let t = 0; t < turns; t += 1) {
-          const variants = t === 0 ? 1 + nextInt(2) : 1
+          // Always generate multiple sibling variants on Turn 0 for half the turns, and pick ANY variant
+          // (including non-last variant 0!) so current_message_id != messages.at(-1) is genuinely exercised.
+          const variants = t === 0 ? 2 + nextInt(2) : 1 + nextInt(2)
+          const chosenVariant = nextInt(variants)
+          if (variants > 1 && chosenVariant < variants - 1) {
+            sawNonLastSelectedBranch = true
+          }
           let chosenAssistantId: string | null = null
+
           for (let v = 0; v < variants; v += 1) {
             const uid = `${sid}-u${++msgCounter}`
             const aid = `${sid}-a${++msgCounter}`
-            if (!rootMessageId) {
-              rootMessageId = uid
-            }
             const fileCount = nextInt(3)
             const files: Extract<BackupSession['messages'][number], { role: 'user' }>['files'] = []
             for (let f = 0; f < fileCount; f += 1) {
@@ -418,13 +483,15 @@ describe('slice-history-backup: randomized round-trip, hostile ZIP guard, & queu
               files,
               createdAt: 1_700_000_000_000 + msgCounter * 1000,
             })
-            if (parentId !== null) {
-              const parentMsg = messages.find((m) => m.id === parentId)
-              if (parentMsg && v === variants - 1) {
-                parentMsg.selectedChildId = uid
+            if (v === chosenVariant) {
+              if (parentId !== null) {
+                const parentMsg = messages.find((m) => m.id === parentId)
+                if (parentMsg) {
+                  parentMsg.selectedChildId = uid
+                }
+              } else {
+                rootMessageId = uid
               }
-            } else if (v === variants - 1) {
-              rootMessageId = uid
             }
 
             const blocks: Extract<
@@ -463,7 +530,7 @@ describe('slice-history-backup: randomized round-trip, hostile ZIP guard, & queu
               status: 'done',
               blocks,
             })
-            if (v === variants - 1) {
+            if (v === chosenVariant) {
               chosenAssistantId = aid
             }
           }
@@ -524,7 +591,7 @@ describe('slice-history-backup: randomized round-trip, hostile ZIP guard, & queu
       )
       assert.equal(imported1, initialSessions.length, `seed ${seed}: session count round-trip 1`)
 
-      // Round-trip 2: export -> clear -> import again (idempotence)
+      // Round-trip 2: idempotence
       const exp2 = await slice.exportHistory()
       await slice.clearHistory()
       const imported2 = await slice.importHistory(
@@ -536,40 +603,46 @@ describe('slice-history-backup: randomized round-trip, hostile ZIP guard, & queu
       for (const orig of initialSessions) {
         const restored = byId.get(orig.id)
         assert.ok(restored, `seed ${seed}: missing session ${orig.id}`)
-        assert.equal(restored.title, orig.title, `seed ${seed}: title mismatch for ${orig.id}`)
+        assert.equal(restored.title, orig.title, `seed ${seed}: title mismatch`)
+        const origBranch = visibleBranchOf(orig)
+        const restoredBranch = visibleBranchOf(restored)
         assert.deepEqual(
-          visiblePromptsOf(restored),
-          visiblePromptsOf(orig),
-          `seed ${seed}: visible branch prompts mismatch for ${orig.id}`
+          restoredBranch.map((m) => m.role),
+          origBranch.map((m) => m.role),
+          `seed ${seed}: visible branch roles mismatch`
         )
-        assert.equal(
-          restored.messages.length,
-          orig.messages.length,
-          `seed ${seed}: total tree message count mismatch for ${orig.id}`
-        )
+        for (let i = 0; i < origBranch.length; i += 1) {
+          if (origBranch[i]?.role === 'user') {
+            assert.equal(restoredBranch[i]?.text, origBranch[i]?.text)
+          } else {
+            // Assistant text must preserve original answer text (tool blocks serialize into Markdown around it).
+            assert.ok(
+              restoredBranch[i]?.text.includes(origBranch[i]?.text ?? ''),
+              `seed ${seed}: assistant answer missing on active branch`
+            )
+          }
+        }
+        assert.equal(restored.messages.length, orig.messages.length)
       }
 
       for (const [id, expected] of expectedBlobs) {
         const actualBlob = await blobs.get(id)
         assert.ok(actualBlob, `seed ${seed}: missing blob ${id}`)
-        assert.equal(
-          actualBlob.type,
-          expected.mime,
-          `seed ${seed}: sniffed MIME mismatch for ${id}`
-        )
-        const actualBytes = new Uint8Array(await actualBlob.arrayBuffer())
-        assert.deepEqual(
-          actualBytes,
-          expected.bytes,
-          `seed ${seed}: exact bytes mismatch for ${id}`
-        )
+        assert.equal(actualBlob.type, expected.mime)
+        assert.deepEqual(new Uint8Array(await actualBlob.arrayBuffer()), expected.bytes)
       }
 
       slice.dispose()
     }
+
+    assert.equal(
+      sawNonLastSelectedBranch,
+      true,
+      'generator must exercise non-last active branch restoration'
+    )
   })
 
-  it('rejects randomized corrupted/hostile ZIPs without calling replaceHistory on pre-flight failures and serializes concurrent queue ops', async () => {
+  it('rejects corrupted, hostile-path, and invalid-manifest ZIPs at importHistory and serializes concurrent queue ops', async () => {
     const baseSession = makeSession('s-guard', 'Guard Chat', [
       { type: 'text', text: 'Payload text '.repeat(12) },
     ])
@@ -585,7 +658,7 @@ describe('slice-history-backup: randomized round-trip, hostile ZIP guard, & queu
       activeOps += 1
       maxConcurrentOps = Math.max(maxConcurrentOps, activeOps)
       try {
-        await new Promise((r) => setTimeout(r, 0))
+        await Promise.resolve()
         return await fn()
       } finally {
         activeOps -= 1
@@ -621,61 +694,41 @@ describe('slice-history-backup: randomized round-trip, hostile ZIP guard, & queu
     const validExport = await slice.exportHistory()
     const validBytes = new Uint8Array(await validExport.blob.arrayBuffer())
 
-    for (let seed = 1; seed <= 40; seed += 1) {
+    for (let seed = 1; seed <= 35; seed += 1) {
       const rand = seeded(seed * 313 + 7)
       const nextInt = (max: number) => Math.floor(rand() * max)
-      const attack = seed % 6
+      const attack = seed % 5
       const beforeReplaceCalls = replaceCalls
 
       if (attack === 0) {
-        // Random truncation -> fails pre-flight before replaceHistory.
         const cut = 1 + nextInt(validBytes.length - 2)
         const truncated = new File([validBytes.slice(0, cut)], `trunc-${seed}.zip`)
         await assert.rejects(
           () => slice.importHistory(truncated),
-          (err: unknown) => err instanceof BackupError && slice.historyErrorText(err) !== null,
+          (err: unknown) => slice.historyErrorText(err) !== null,
           `seed ${seed}: truncated at ${cut}/${validBytes.length}`
         )
-        assert.equal(
-          replaceCalls,
-          beforeReplaceCalls,
-          `seed ${seed}: truncation must fail pre-flight`
-        )
+        assert.equal(replaceCalls, beforeReplaceCalls, 'truncation must fail pre-flight')
       } else if (attack === 1) {
-        // Bad manifest version -> fails pre-flight before replaceHistory.
         const badVersions = [0, 1, 2, 4, '3', null]
         const badVer = badVersions[nextInt(badVersions.length)]
-        const zip = await writeArchive([
-          {
-            name: 'manifest.json',
-            blob: new Blob([JSON.stringify({ export_format_version: badVer })]),
-          },
-        ])
+        const zip = buildTestZip(
+          [{ name: 'manifest.json', content: JSON.stringify({ export_format_version: badVer }) }],
+          `ver-${seed}.zip`
+        )
         await assert.rejects(
-          () => slice.importHistory(new File([zip], `ver-${seed}.zip`)),
-          (err: unknown) => err instanceof BackupError && slice.historyErrorText(err) !== null,
-          `seed ${seed}: bad version ${String(badVer)}`
+          () => slice.importHistory(zip),
+          (err: unknown) => slice.historyErrorText(err) !== null
         )
-        assert.equal(
-          replaceCalls,
-          beforeReplaceCalls,
-          `seed ${seed}: bad version must fail pre-flight`
-        )
+        assert.equal(replaceCalls, beforeReplaceCalls, 'bad version must fail pre-flight')
       } else if (attack === 2) {
-        // Missing manifest -> fails pre-flight before replaceHistory.
-        const zip = await writeArchive([{ name: 'other.json', blob: new Blob(['{}']) }])
+        const zip = buildTestZip([{ name: 'other.json', content: '{}' }], `nomanifest-${seed}.zip`)
         await assert.rejects(
-          () => slice.importHistory(new File([zip], `nomanifest-${seed}.zip`)),
-          (err: unknown) => err instanceof BackupError && slice.historyErrorText(err) !== null,
-          `seed ${seed}: missing manifest`
+          () => slice.importHistory(zip),
+          (err: unknown) => slice.historyErrorText(err) !== null
         )
-        assert.equal(
-          replaceCalls,
-          beforeReplaceCalls,
-          `seed ${seed}: missing manifest must fail pre-flight`
-        )
+        assert.equal(replaceCalls, beforeReplaceCalls, 'missing manifest must fail pre-flight')
       } else if (attack === 3) {
-        // Flip a bit inside the first local entry's CRC32 (bytes 14..17) or compressed payload -> must reject.
         const mutated = validBytes.slice()
         const view = new DataView(mutated.buffer, mutated.byteOffset, mutated.byteLength)
         const nameLen = view.getUint16(26, true)
@@ -686,65 +739,33 @@ describe('slice-history-backup: randomized round-trip, hostile ZIP guard, & queu
         mutated[pos] = (mutated[pos] ?? 0) ^ (1 << nextInt(8))
         await assert.rejects(
           () => slice.importHistory(new File([mutated], `flip-${seed}.zip`)),
-          (err: unknown) => err instanceof BackupError,
-          `seed ${seed}: bit flip at byte ${pos}`
-        )
-      } else if (attack === 4) {
-        // Hostile paths patched into valid ZIP -> readArchive rejects with ArchiveError.
-        const origPath = 'safe/abcdef.txt'
-        const hostilePaths = [
-          '../escape12.txt',
-          'a/../bcdefg.txt',
-          'dir\\abcdefg.txt',
-          'C:abcdefghi.txt',
-          'bad\0abcdefg.txt',
-        ]
-        const hostile = hostilePaths[nextInt(hostilePaths.length)] ?? '../escape12.txt'
-        const raw = new Uint8Array(
-          await (await writeArchive([{ name: origPath, blob: new Blob(['ok']) }])).arrayBuffer()
-        )
-        const from = new TextEncoder().encode(origPath)
-        const to = new TextEncoder().encode(hostile)
-        assert.equal(from.length, to.length)
-        for (let i = 0; i <= raw.length - from.length; i += 1) {
-          if (from.every((b, j) => raw[i + j] === b)) {
-            raw.set(to, i)
-          }
-        }
-        await assert.rejects(
-          async () => {
-            for await (const entry of readArchive(new File([raw], `hostile-${seed}.zip`))) {
-              await readEntry(entry)
-            }
-          },
-          ArchiveError,
-          `seed ${seed}: hostile path ${JSON.stringify(hostile)}`
+          (err: unknown) => slice.historyErrorText(err) !== null
         )
       } else {
-        // Random entry/total byte budget enforcement in readArchive.
-        const sizeA = 16 + nextInt(48)
-        const sizeB = 16 + nextInt(48)
-        const zip = await writeArchive([
-          { name: 'a.txt', blob: new Blob(['a'.repeat(sizeA)]) },
-          { name: 'b.txt', blob: new Blob(['b'.repeat(sizeB)]) },
-        ])
-        const tightTotal = sizeA + Math.floor(sizeB / 2)
+        const hostilePaths = [
+          '../escape.txt',
+          'a/../b.txt',
+          'dir\\file.txt',
+          'C:drive.txt',
+          'bad\0name.txt',
+        ]
+        const hostile = hostilePaths[nextInt(hostilePaths.length)] ?? '../escape.txt'
+        const zip = buildTestZip(
+          [
+            { name: 'manifest.json', content: JSON.stringify({ export_format_version: 3 }) },
+            { name: hostile, content: 'evil' },
+          ],
+          `hostile-${seed}.zip`
+        )
         await assert.rejects(
-          async () => {
-            for await (const entry of readArchive(new File([zip], `cap-${seed}.zip`), {
-              maxEntryBytes: Math.max(sizeA, sizeB),
-              maxTotalBytes: tightTotal,
-            })) {
-              await readEntry(entry)
-            }
-          },
-          ArchiveError,
-          `seed ${seed}: total ${sizeA + sizeB} > cap ${tightTotal}`
+          () => slice.importHistory(zip),
+          (err: unknown) => slice.historyErrorText(err) !== null,
+          `seed ${seed}: hostile path ${JSON.stringify(hostile)} must reject`
         )
       }
     }
 
-    // Randomized interleaved concurrent queue operations must never overlap.
+    // Interleaved concurrent queue operations must never overlap.
     const queueRand = seeded(20261127)
     const tasks: Promise<unknown>[] = []
     for (let i = 0; i < 18; i += 1) {

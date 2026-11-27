@@ -20,9 +20,6 @@ returns:
 | `togglePanel`, `closePanel`, `getSession`, `useSession`, `useHasFiles`, `refreshSnapshot` | Per-chat preview state (`activeKey`, `uploadKeys`, version pins, view modes, viewports).                                  |
 | `HeaderToggle`, `PreviewPanel({ records?, topActions? })`, `dispose()`                    | Views and Spine listener teardown.                                                                                        |
 
-Pure package exports: `collectWorkspaceArtifacts`, `normalizeWorkspacePath`, `makeArtifactKey`,
-`makeUploadPreviewKey`, `inferMimeType`, `classifyPreviewKind`, `supportsPreviewToggle`,
-`getCodeLanguage`, `parseDelimitedText`.
 Ports: `PanelSlot` (`spine/ports`), `BlobStore`, `NoticePort`, `PreviewHost` (desktop HTML/PDF
 webview, `null` on web), `WorkspaceViews`.
 

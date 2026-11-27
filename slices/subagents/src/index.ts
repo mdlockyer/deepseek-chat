@@ -23,7 +23,6 @@ import {
   type SubagentsToolHost,
 } from './types.js'
 
-export { POST_TOOL_NAME, WAIT_TOOL_NAME }
 export type { SubagentsParams, SubagentsSliceDeps, SubagentsToolHost }
 
 const waitWithSignal = (ms: number, signal: AbortSignal): Promise<void> =>
