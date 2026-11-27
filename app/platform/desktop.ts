@@ -256,9 +256,10 @@ export const browserEvalJs = (
 
 export const browserTakeSnapshot = (
   tabId: string,
-  maxWidth = 1280
+  maxWidth = 1280,
+  isModel = false
 ): Promise<BrowserSnapshotResult> =>
-  invoke<BrowserSnapshotResult>('browser_take_snapshot', { tabId, maxWidth })
+  invoke<BrowserSnapshotResult>('browser_take_snapshot', { tabId, maxWidth, isModel })
 
 export const browserClearData = (tabId: string): Promise<void> =>
   invoke<null>('browser_clear_data', { tabId }).then(() => undefined)

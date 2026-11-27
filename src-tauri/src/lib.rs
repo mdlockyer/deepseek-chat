@@ -360,6 +360,12 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
+
+            // Overwriting an existing overly permissive file must tighten permissions back to 0600.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            write_key_file(&path, Some("sk-tightened")).unwrap();
+            let tightened = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(tightened, 0o600);
         }
 
         write_key_file(&path, None).unwrap();

@@ -231,20 +231,30 @@ fn download_and_verify(url: &str, expected_sha256: &str, dest: &Path) -> Result<
 
     let mut file =
         File::create(dest).map_err(|e| format!("create archive file {}: {e}", dest.display()))?;
+    stream_and_verify_sha256(&mut response, &mut file, expected_sha256)
+}
+
+fn stream_and_verify_sha256<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    expected_sha256: &str,
+) -> Result<(), String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = response
+        let n = reader
             .read(&mut buf)
             .map_err(|e| format!("read standalone python stream: {e}"))?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
-        file.write_all(&buf[..n])
+        writer
+            .write_all(&buf[..n])
             .map_err(|e| format!("write archive file: {e}"))?;
     }
-    file.flush()
+    writer
+        .flush()
         .map_err(|e| format!("flush archive file: {e}"))?;
 
     let actual_hex = format!("{:x}", hasher.finalize());
@@ -317,11 +327,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verify_sha256_accepts_matching_and_rejects_mismatch() {
-        let digest = "7a2384641584ab9984221fcb0fc9265df465922af71be71410529e2a9c3f0540";
-        assert!(verify_sha256_hex(digest, digest).is_ok());
-        assert!(verify_sha256_hex(&digest.to_uppercase(), digest).is_ok());
-        assert!(verify_sha256_hex("0000", digest).is_err());
+    fn verify_sha256_hashes_stream_bytes_and_rejects_mismatch() {
+        // FIPS 180-4 SHA-256 test vector for b"abc".
+        let expected_abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+        let mut out = Vec::new();
+        stream_and_verify_sha256(&mut &b"abc"[..], &mut out, expected_abc)
+            .expect("matching stream bytes must verify");
+        assert_eq!(out, b"abc");
+
+        let mut out_upper = Vec::new();
+        stream_and_verify_sha256(
+            &mut &b"abc"[..],
+            &mut out_upper,
+            &expected_abc.to_uppercase(),
+        )
+        .expect("uppercase hex digest must verify");
+        assert_eq!(out_upper, b"abc");
+
+        let mut tampered_out = Vec::new();
+        let err = stream_and_verify_sha256(&mut &b"abd"[..], &mut tampered_out, expected_abc)
+            .expect_err("tampered bytes must fail SHA-256 verification");
+        assert!(err.contains("SHA-256 mismatch"), "unexpected error: {err}");
     }
 
     #[test]
@@ -331,18 +358,49 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         assert!(!is_managed_venv_ready(&base));
 
+        // Independently build the expected marker format from version + base packages so a
+        // mutant returning a constant string from expected_marker() cannot pass.
+        let independent_marker =
+            format!("{MANAGED_PYTHON_VERSION}\n{}\n", BASE_PACKAGES.join(","));
+        let marker = expected_marker();
+        assert!(marker.contains(MANAGED_PYTHON_VERSION));
+        for pkg in BASE_PACKAGES {
+            assert!(
+                marker.contains(pkg),
+                "ready marker must encode package {pkg}"
+            );
+        }
+
+        // Valid marker without python3 binary -> not ready.
+        fs::create_dir_all(venv_dir(&base)).unwrap();
+        fs::write(venv_dir(&base).join(READY_MARKER_NAME), &independent_marker).unwrap();
+        assert!(!is_managed_venv_ready(&base));
+
         let bin_dir = venv_dir(&base).join("bin");
         fs::create_dir_all(&bin_dir).unwrap();
         fs::write(bin_dir.join("python3"), b"stub").unwrap();
+        let _ = fs::remove_file(venv_dir(&base).join(READY_MARKER_NAME));
         // Missing marker -> still not ready.
         assert!(!is_managed_venv_ready(&base));
 
-        // Wrong marker -> not ready.
-        fs::write(venv_dir(&base).join(READY_MARKER_NAME), "old-version\n").unwrap();
+        // Stale Python version -> not ready.
+        fs::write(
+            venv_dir(&base).join(READY_MARKER_NAME),
+            format!("0.0.0+old\n{}\n", BASE_PACKAGES.join(",")),
+        )
+        .unwrap();
         assert!(!is_managed_venv_ready(&base));
 
-        // Expected marker -> ready.
-        fs::write(venv_dir(&base).join(READY_MARKER_NAME), expected_marker()).unwrap();
+        // Partial package list -> not ready.
+        fs::write(
+            venv_dir(&base).join(READY_MARKER_NAME),
+            format!("{MANAGED_PYTHON_VERSION}\nnumpy\n"),
+        )
+        .unwrap();
+        assert!(!is_managed_venv_ready(&base));
+
+        // Independent full marker + python3 binary -> ready.
+        fs::write(venv_dir(&base).join(READY_MARKER_NAME), &independent_marker).unwrap();
         assert!(is_managed_venv_ready(&base));
 
         reset_managed_python(&base).unwrap();

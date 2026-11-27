@@ -426,9 +426,15 @@ describe('browser: native webview visibility', () => {
     panel.setOverlayLocked(true)
     await flush()
     assert.equal(host.lastActive.visible, false)
+    const snapshots = host.named('takeSnapshot')
     assert.ok(
-      host.named('takeSnapshot').length > snapshotsBefore,
+      snapshots.length > snapshotsBefore,
       'captures a still snapshot when an overlay opens over a visible webview'
+    )
+    assert.equal(
+      snapshots.at(-1)?.args[2],
+      false,
+      'user overlay lock snapshot must pass isModel=false so localhost pages still freeze cleanly'
     )
 
     panel.setOverlayLocked(false)
@@ -915,13 +921,17 @@ describe('browser: tool runs, framing, deltas, stale refs, and navigation settle
         pageTextTotalChars: 30_000,
       })
     )
-    env.host.host.takeSnapshot = async () => ({
-      dataUrl: 'data:image/png;base64,AA',
-      width: 800,
-      height: 600,
-      pixelWidth: 1600,
-      pixelHeight: 1200,
-    })
+    const modelSnapshotFlags: (boolean | undefined)[] = []
+    env.host.host.takeSnapshot = async (_tabId, _maxWidth, isModel) => {
+      modelSnapshotFlags.push(isModel)
+      return {
+        dataUrl: 'data:image/png;base64,AA',
+        width: 800,
+        height: 600,
+        pixelWidth: 1600,
+        pixelHeight: 1200,
+      }
+    }
 
     const obs = await env.browser.run(
       'browser_observe',
@@ -929,6 +939,11 @@ describe('browser: tool runs, framing, deltas, stale refs, and navigation settle
       { signal: signal(), sessionId: 's1' }
     )
     assert.equal(obs.status, 'ok')
+    assert.deepEqual(
+      modelSnapshotFlags,
+      [true],
+      'model screenshot capture must pass isModel=true so Rust enforces allow_localhost (C27)'
+    )
     assert.match(obs.text, /Screenshot: 1600x1200px \(2x vs CSS viewport/)
     assert.match(obs.text, /Page text:\nImportant main article body\./)
     assert.ok(

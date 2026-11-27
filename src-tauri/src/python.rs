@@ -826,6 +826,23 @@ mod tests {
         let err = read_staged_files(&ws, &staged).unwrap_err();
         assert!(err.contains("outside the sandbox workspace"));
 
+        #[cfg(unix)]
+        {
+            let link = ws.join("escape.txt");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let symlink_staged = vec![StagedFile {
+                name: "escape.txt".into(),
+                mime_type: "text/plain".into(),
+                staged_path: link.to_string_lossy().into_owned(),
+                size: 6,
+            }];
+            let sym_err = read_staged_files(&ws, &symlink_staged).unwrap_err();
+            assert!(
+                sym_err.contains("outside the sandbox workspace"),
+                "symlink escape inside workspace must be rejected via canonicalize, got: {sym_err}"
+            );
+        }
+
         let _ = std::fs::remove_dir_all(&base);
     }
 

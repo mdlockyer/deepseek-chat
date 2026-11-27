@@ -615,7 +615,7 @@ export const createBrowserTools = (
       // Capture one clean screenshot for the user-facing transcript, then composite `[eN]` SoM
       // badges deterministically onto a copy for the model (no page DOM mutation or paint race).
       const cleanShot = await native
-        .takeSnapshot(tabId, 1280)
+        .takeSnapshot(tabId, 1280, true)
         // The snapshot script hid the agent cursor so the capture stays clean; bring it back.
         .finally(() => cursor.restoreAfterCapture(tabId))
       previewImages.push(cleanShot.dataUrl)

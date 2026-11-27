@@ -604,7 +604,7 @@ export const createBrowserController = (deps: BrowserControllerDeps): BrowserCon
     const capturedTabId = active.id
     const capturedUrl = active.url
     try {
-      const snap = await native.takeSnapshot(capturedTabId, 1280)
+      const snap = await native.takeSnapshot(capturedTabId, 1280, false)
       dispatch({
         type: 'setTabSnapshot',
         sessionId,
