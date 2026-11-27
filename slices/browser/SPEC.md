@@ -13,7 +13,7 @@ thin `src/index.ts`.
 
 ## Public entrypoint
 
-`createBrowserSlice({ log, host, panel, store, openExternal, notify?, newId? })` returns:
+`createBrowserSlice({ log, host, panel, store, openExternal, notify?, newId?, wait? })` returns:
 
 | Member                                                                                                 | Meaning                                                                                                                         |
 | :----------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------ |
@@ -26,7 +26,6 @@ thin `src/index.ts`.
 | `tabs.{create,close,switch,navigate,setViewport}`, `setStageSize`, `setPanelBounds`, `refreshSnapshot` | Tab, viewport-fit, bounds-sync, and snapshot operations.                                                                        |
 | `HeaderToggle`, `BrowserPanel({ topActions? })`, `LocalhostSetting`, `dispose()`                       | Views and full subscription/timer teardown.                                                                                     |
 
-Pure package exports: `isHttpUrl`, `normalizeOmniboxInput`, `computeSomBadgeBoxes`.
 Ports: `BrowserHost` (desktop IPC, `null` on web), `PanelSlot` (`spine/ports`), `KeyValueStore`.
 
 ## Behavioural invariants

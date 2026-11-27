@@ -310,7 +310,7 @@ const formatPageTextSection = (text: string, totalChars: number, maxChars: numbe
   return `${text.slice(0, finalSlice)}${makeNotice(finalSlice)}`
 }
 
-const delay = (ms: number, signal: AbortSignal): Promise<void> => {
+const defaultDelay = (ms: number, signal: AbortSignal): Promise<void> => {
   if (signal.aborted) {
     return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
   }
@@ -416,7 +416,12 @@ const formatSnapshot = (
 }
 
 /** Runs the browser tools against the slice's controller and the desktop host (one call at a time). */
-export const createBrowserTools = (controller: BrowserController, host: BrowserHost | null) => {
+export const createBrowserTools = (
+  controller: BrowserController,
+  host: BrowserHost | null,
+  options: { readonly wait?: (ms: number, signal: AbortSignal) => Promise<void> } = {}
+) => {
+  const delay = options.wait ?? defaultDelay
   const desktop = host !== null
   const native = host ?? NO_HOST
   const {

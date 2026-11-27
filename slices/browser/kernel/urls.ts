@@ -28,7 +28,7 @@ export const normalizeOmniboxInput = (raw: string): string => {
   if (!trimmed || /^about:blank$/i.test(trimmed)) {
     return 'about:blank'
   }
-  if (/^https?:\/\//i.test(trimmed)) {
+  if (/^https?:\/\//i.test(trimmed) && isHttpUrl(trimmed)) {
     return trimmed
   }
   if (
@@ -37,7 +37,10 @@ export const normalizeOmniboxInput = (raw: string): string => {
       /^[^\s.]+\.[^\s]{2,}(\/.*)?$/i.test(trimmed))
   ) {
     const scheme = /^(localhost|127\.0\.0\.1|\[::1\])/i.test(trimmed) ? 'http' : 'https'
-    return `${scheme}://${trimmed}`
+    const candidate = `${scheme}://${trimmed}`
+    if (isHttpUrl(candidate)) {
+      return candidate
+    }
   }
   return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`
 }
