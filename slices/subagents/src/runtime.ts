@@ -414,46 +414,53 @@ export const createReplySubagentRuntime = (options: {
     }
 
     const promise = (async () => {
-      const outcome = await runAgent({
-        provider: options.provider,
-        signal: childController.signal,
-        request: {
-          model: profile.model ?? options.provider.defaultModel,
-          system,
-          thinking: profile.thinking,
-          tools: childTools,
-          messages: initialMessages,
-        },
-        finishTool: profile.finish.name,
-        limits: profile.limits,
-        ...(options.retry ? { retry: options.retry } : {}),
-        runCalls: runChildCalls,
-        inbox: () => formatBoardDigest(board.drainForAgent(runId)),
-        onUpdate: (t, round) => {
-          entry.run = {
-            ...entry.run,
-            state: { status: 'running', round: Math.max(1, round) },
-            blocks: t.blocks,
-            usage: t.usage ?? entry.run.usage,
-          }
-          sync(false)
-        },
-        onStep: (t, round) => {
-          entry.run = {
-            ...entry.run,
-            state: { status: 'running', round: Math.max(1, round) },
-            blocks: t.blocks,
-            usage: t.usage ?? entry.run.usage,
-          }
-          sync(true)
-        },
-      })
+      try {
+        const outcome = await runAgent({
+          provider: options.provider,
+          signal: childController.signal,
+          request: {
+            model: profile.model ?? options.provider.defaultModel,
+            system,
+            thinking: profile.thinking,
+            tools: childTools,
+            messages: initialMessages,
+          },
+          finishTool: profile.finish.name,
+          limits: profile.limits,
+          ...(options.retry ? { retry: options.retry } : {}),
+          runCalls: runChildCalls,
+          inbox: () => formatBoardDigest(board.drainForAgent(runId)),
+          onUpdate: (t, round) => {
+            entry.run = {
+              ...entry.run,
+              state: { status: 'running', round: Math.max(1, round) },
+              blocks: t.blocks,
+              usage: t.usage ?? entry.run.usage,
+            }
+            sync(false)
+          },
+          onStep: (t, round) => {
+            entry.run = {
+              ...entry.run,
+              state: { status: 'running', round: Math.max(1, round) },
+              blocks: t.blocks,
+              usage: t.usage ?? entry.run.usage,
+            }
+            sync(true)
+          },
+        })
 
-      entry.run = {
-        ...entry.run,
-        state: await endStateOf(outcome),
-        blocks: trimChildBlocks(outcome.transcript.blocks, params.childToolResultDisplayChars),
-        usage: outcome.transcript.usage ?? entry.run.usage,
+        entry.run = {
+          ...entry.run,
+          state: await endStateOf(outcome),
+          blocks: trimChildBlocks(outcome.transcript.blocks, params.childToolResultDisplayChars),
+          usage: outcome.transcript.usage ?? entry.run.usage,
+        }
+      } catch (error) {
+        entry.run = {
+          ...entry.run,
+          state: { status: 'failed', error: { kind: 'protocol', message: messageOf(error) } },
+        }
       }
       undeliveredQueue.push(runId)
       sync(true)
