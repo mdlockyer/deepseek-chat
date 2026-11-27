@@ -166,9 +166,7 @@ export const createPythonSlice = (deps: PythonSliceDeps): PythonSlice => {
     ),
     log.subscribe<SessionDeleted>('SessionDeleted', ({ fact }) => {
       filesBySession.delete(fact.sessionId)
-      if (kernel.ownerSessionId() === fact.sessionId) {
-        kernel.reset(false)
-      }
+      kernel.clearSession(fact.sessionId)
     }),
     log.subscribe<SessionHistoryReplaced>('SessionHistoryReplaced', () => {
       filesBySession.clear()

@@ -142,7 +142,7 @@ describe('conversations store: TurnLifecycleHooks and Spine facts', () => {
     }))
     env.slice.commands.selectSession('hydrated-session')
     for (let i = 0; i < 50 && env.slice.getChatMessages('hydrated-session').length === 0; i += 1) {
-      await new Promise((r) => setTimeout(r, 5))
+      await Promise.resolve()
     }
     const hydratedReply = env.slice.getChatMessages('hydrated-session').at(-1)
     assert.equal(hydratedReply?.role, 'assistant')
@@ -151,6 +151,35 @@ describe('conversations store: TurnLifecycleHooks and Spine facts', () => {
       assert.deepEqual(hydratedReply.capabilityState?.['test-tools'], {
         pending: false,
         hydrated: true,
+      })
+    }
+
+    // Aborting a turn while capabilityState is still pending triggers onTurnSettled('user') and persists its write.
+    let abortStep = 0
+    env.respondWith(() => {
+      abortStep += 1
+      return abortStep === 1
+        ? { calls: [{ name: 'start_job', input: {} }] }
+        : { calls: [{ name: 'collect_job', input: {} }] }
+    })
+    env.runToolsWith(async (call, ctx) => {
+      if (call.name === 'start_job') {
+        ctx.writeReplyState({ pending: true })
+        return { content: 'started', status: 'ok' }
+      }
+      env.slice.stopReply(ctx.sessionId)
+      return { content: 'stopped', status: 'aborted' }
+    })
+    env.slice.commands.newChat()
+    await say(env, null, 'Abort while pending')
+    const abortedSid = env.slice.getState().activeId
+    assert.ok(abortedSid)
+    const abortedReply = env.slice.getChatMessages(abortedSid).at(-1)
+    assert.equal(abortedReply?.role, 'assistant')
+    if (abortedReply?.role === 'assistant') {
+      assert.deepEqual(abortedReply.capabilityState?.['test-tools'], {
+        pending: false,
+        settledBy: 'user',
       })
     }
     env.slice.dispose()

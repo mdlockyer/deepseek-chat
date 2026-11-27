@@ -24,7 +24,11 @@ export const createTestSlice = (overrides: TestSliceOverrides = {}) => {
       provider ??
       createDeepSeekProvider({
         apiOrigin: apiOrigin ?? 'https://api.test',
-        fetch: fetch ?? ((url, init) => globalThis.fetch(url, init)),
+        fetch:
+          fetch ??
+          ((url) => {
+            throw new Error(`Unexpected offline fetch in conversations test: ${String(url)}`)
+          }),
         getApiKey: getApiKey ?? (() => 'sk-test'),
       }),
     store: memoryStore(),
