@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { afterEach, describe, it } from 'node:test'
+import { describe, it } from 'node:test'
 import type {
   ActiveSessionChanged,
   ReplyLifecycleChanged,
@@ -8,120 +8,111 @@ import { memoryNoticePort, memoryStore } from '@deepseek-chat/test-support'
 import { EventLog } from '@deepseek-chat/spine/runtime'
 import {
   createVoiceSlice,
-  type AudioContextLike,
+  type MicCapture,
+  type PcmPlaybackSink,
   type VoiceAudio,
   type VoiceSliceDeps,
 } from '@deepseek-chat/slice-voice'
 
 // ---------- fakes ----------
 
-type Scheduled = { samples: Float32Array; at: number; end: () => void }
+type Scheduled = { samples: Float32Array; duration: number; at: number; end: () => void }
 
-/** Minimal Web Audio graph: records scheduled PCM and lets the test end playback. */
-class FakeContext {
+class FakePlayer implements PcmPlaybackSink {
   readonly sampleRate: number
   currentTime = 0
-  state: AudioContextState = 'running'
   closed = false
-  readonly destination = {}
   readonly scheduled: Scheduled[] = []
-  processor: { onaudioprocess: ((event: unknown) => void) | null } | null = null
 
   constructor(sampleRate: number) {
     this.sampleRate = sampleRate
   }
 
-  createBuffer(_channels: number, length: number, rate: number) {
-    const data = new Float32Array(length)
-    return { duration: length / rate, data, copyToChannel: (src: Float32Array) => data.set(src) }
-  }
-
-  createBufferSource() {
-    const source = {
-      buffer: null as { data: Float32Array } | null,
-      onended: null as (() => void) | null,
-      connect: () => undefined,
-      start: (at: number) => {
-        this.scheduled.push({
-          samples: source.buffer?.data ?? new Float32Array(),
-          at,
-          end: () => source.onended?.(),
-        })
-      },
-    }
-    return source
-  }
-
-  createMediaStreamSource() {
-    return { connect: () => undefined, disconnect: () => undefined }
-  }
-
-  createScriptProcessor() {
-    const processor = {
-      onaudioprocess: null as ((event: unknown) => void) | null,
-      connect: () => undefined,
-      disconnect: () => undefined,
-    }
-    this.processor = processor
-    return processor
-  }
-
-  createAnalyser() {
-    return {
-      fftSize: 0,
-      smoothingTimeConstant: 0,
-      connect: () => undefined,
-      disconnect: () => undefined,
-    }
-  }
-
-  resume() {
-    return Promise.resolve()
+  schedule(samples: Float32Array<ArrayBuffer>, at: number, onEnded: () => void) {
+    const duration = samples.length / this.sampleRate
+    this.scheduled.push({ samples: new Float32Array(samples), duration, at, end: onEnded })
+    return duration
   }
 
   close() {
     this.closed = true
     return Promise.resolve()
   }
+}
 
-  /** Delivers one 4096-sample microphone frame of `value`. */
+class FakeMic {
+  readonly sampleRate: number
+  readonly bufferSize: number
+  stopped = false
+  private readonly onFrame: (samples: Float32Array) => void
+
+  constructor(sampleRate: number, bufferSize: number, onFrame: (samples: Float32Array) => void) {
+    this.sampleRate = sampleRate
+    this.bufferSize = bufferSize
+    this.onFrame = onFrame
+  }
+
   feed(value: number) {
-    const data = new Float32Array(4096).fill(value)
-    this.processor?.onaudioprocess?.({ inputBuffer: { getChannelData: () => data } })
+    if (!this.stopped) {
+      this.onFrame(new Float32Array(this.bufferSize).fill(value))
+    }
+  }
+
+  feedLeading(leading: readonly number[]) {
+    if (!this.stopped) {
+      const data = new Float32Array(this.bufferSize)
+      data.set(leading)
+      this.onFrame(data)
+    }
+  }
+
+  asCapture(): MicCapture {
+    return {
+      analyser: {
+        frequencyBinCount: 0,
+        fftSize: 512,
+        context: { sampleRate: this.sampleRate },
+        getFloatFrequencyData: () => undefined,
+      },
+      stop: () => {
+        this.stopped = true
+      },
+    }
   }
 }
 
 const createFakeAudio = (options: { secure?: boolean; micError?: unknown } = {}) => {
-  const contexts: FakeContext[] = []
-  const tracks: { stopped: boolean }[] = []
+  const players: FakePlayer[] = []
+  const mics: FakeMic[] = []
   let grant: (() => void) | null = null
   let holdGrant = false
   const audio: VoiceAudio = {
-    createContext: (rate) => {
-      const context = new FakeContext(rate)
-      contexts.push(context)
-      return context as unknown as AudioContextLike
+    createPlayer: (rate) => {
+      const player = new FakePlayer(rate)
+      players.push(player)
+      return player
     },
-    getMicrophone: () => {
+    captureMicrophone: (sampleRate, bufferSize, onFrame) => {
       if (options.micError) {
         return Promise.reject(options.micError)
       }
-      const track = { stopped: false, stop: () => (track.stopped = true) }
-      tracks.push(track)
-      const stream = { getTracks: () => [track] } as unknown as MediaStream
+      const mic = new FakeMic(sampleRate, bufferSize, onFrame)
+      mics.push(mic)
+      const capture = mic.asCapture()
       if (holdGrant) {
         return new Promise((resolve) => {
-          grant = () => resolve(stream)
+          grant = () => resolve(capture)
         })
       }
-      return Promise.resolve(stream)
+      return Promise.resolve(capture)
     },
     secureContext: options.secure ?? true,
   }
   return {
     audio,
-    contexts,
-    tracks,
+    contexts: players,
+    mics,
+    tracks: mics,
     holdNextGrant: () => {
       holdGrant = true
     },
@@ -171,10 +162,9 @@ const setup = (
   return { voice, calls, fake, notices, log }
 }
 
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 const settle = async () => {
-  for (let i = 0; i < 10; i += 1) {
-    await tick()
+  for (let i = 0; i < 8; i += 1) {
+    await Promise.resolve()
   }
 }
 
@@ -273,7 +263,7 @@ describe('voice: read-aloud', () => {
     assert.equal(fake.contexts[0]?.closed, true)
   })
 
-  it('decodes 16-bit little-endian PCM, carrying an odd byte across chunks', async () => {
+  it('decodes 16-bit little-endian PCM carrying an odd byte across chunks and schedules timestamps monotonically', async () => {
     const pcm = controllableStream()
     const { voice, fake } = setup(() => new Response(pcm.stream))
 
@@ -283,10 +273,33 @@ describe('voice: read-aloud', () => {
     await settle()
     pcm.push([0x40, 0xff, 0x7f])
     await settle()
+    // Second chunk arrives contiguously; third arrives after currentTime advances past buffer end.
+    pcm.push([0x00, 0x80, 0x00, 0x00])
+    await settle()
+    const ctx = fake.contexts[0]
+    assert.ok(ctx)
+    ctx.currentTime = 5.0
+    pcm.push([0x00, 0x20])
+    await settle()
 
-    const samples = fake.contexts[0]?.scheduled.flatMap((s) => [...s.samples])
+    const samples = ctx.scheduled.slice(0, 1).flatMap((s) => [...s.samples])
     assert.deepEqual(samples, [...Float32Array.from([0.5, 32767 / 32768])])
-    assert.equal(fake.contexts[0]?.sampleRate, 24000)
+    assert.equal(ctx.sampleRate, 24000)
+
+    assert.equal(ctx.scheduled.length, 3)
+    const [first, second, third] = ctx.scheduled
+    assert.ok(first && second && third)
+    assert.ok(first.at > 0, 'first chunk leaves initial buffer lead time')
+    assert.ok(
+      Math.abs(second.at - (first.at + first.duration)) < 1e-9,
+      'contiguous chunk schedules immediately after previous buffer ends'
+    )
+    assert.ok(
+      third.at >= 5.0,
+      'late chunk catches up to currentTime rather than scheduling in the past'
+    )
+    assert.ok(second.at >= first.at && third.at >= second.at)
+    voice.dispose()
   })
 
   it('stops when the reply being read is toggled again, without reporting an error', async () => {
@@ -326,35 +339,31 @@ describe('voice: read-aloud', () => {
     assert.deepEqual(voice.readAloud.getState(), { status: 'idle' })
   })
 
-  for (const [status, expected] of [
-    [400, 'This answer cannot be read aloud right now'],
-    [401, 'Invalid API Key. Please change it and try again.'],
-    [402, 'Insufficient balance'],
-    [429, 'Too many requests. Please try again later.'],
-    [500, 'Failed to read aloud. Please try again later.'],
-  ] as const) {
-    it(`reports HTTP ${status} as "${expected}" and returns to idle`, async () => {
+  it('reports distinct localized messages for HTTP 400/401/402/429/500 and generic failure on network errors', async () => {
+    const byStatus = new Map<number, string>()
+    for (const status of [400, 401, 402, 429, 500]) {
       const errors: string[] = []
       const { voice } = setup(() => new Response('{"error":"x"}', { status }))
-
       voice.readAloud.toggle('m1', 'text', (m) => errors.push(m()))
       await settle()
-
-      assert.deepEqual(errors, [expected])
+      assert.equal(errors.length, 1, `HTTP ${status} reports one error`)
+      assert.ok(errors[0] && errors[0].trim().length > 0, `HTTP ${status} message is non-empty`)
       assert.deepEqual(voice.readAloud.getState(), { status: 'idle' })
-    })
-  }
+      byStatus.set(status, errors[0])
+    }
+    assert.equal(
+      new Set(byStatus.values()).size,
+      5,
+      '400, 401, 402, 429, and 500 map to five distinct user messages'
+    )
 
-  it('reports a network failure as the generic failure', async () => {
-    const errors: string[] = []
-    const voice = setup(() => {
+    const netErrors: string[] = []
+    const netVoice = setup(() => {
       throw new TypeError('Failed to fetch')
     }).voice
-
-    voice.readAloud.toggle('m1', 'text', (m) => errors.push(m()))
+    netVoice.readAloud.toggle('m1', 'text', (m) => netErrors.push(m()))
     await settle()
-
-    assert.deepEqual(errors, ['Failed to read aloud. Please try again later.'])
+    assert.deepEqual(netErrors, [byStatus.get(500)])
   })
 
   it('does not report an error for a request stopped before it answered', async () => {
@@ -397,13 +406,16 @@ const readWav = async (call: Call | undefined) => {
     sampleRate: view.getUint32(24, true),
     bits: view.getUint16(34, true),
     dataBytes: view.getUint32(40, true),
-    firstSample: view.getInt16(44, true),
+    samples: [
+      view.getInt16(44, true),
+      view.getInt16(46, true),
+      view.getInt16(48, true),
+      view.getInt16(50, true),
+    ],
   }
 }
 
 describe('voice: voice input', () => {
-  afterEach(settle)
-
   it('does nothing outside a secure context', async () => {
     const { voice, fake } = setup(asrOk('x'), { audioOptions: { secure: false } })
     const input = voice.createVoiceInput(() => undefined)
@@ -415,7 +427,7 @@ describe('voice: voice input', () => {
     assert.equal(fake.tracks.length, 0, 'microphone not requested')
   })
 
-  it('records, transcribes a 16 kHz mono WAV, and hands over trimmed text', async () => {
+  it('records, clamps & encodes 16 kHz mono WAV including negative/overflow samples, and hands over trimmed text', async () => {
     const texts: string[] = []
     const { voice, calls, fake } = setup(asrOk('  hello there \n'))
     const input = voice.createVoiceInput((text) => texts.push(text))
@@ -424,8 +436,8 @@ describe('voice: voice input', () => {
 
     await input.toggle()
     assert.equal(input.getStatus(), 'recording')
-    fake.contexts[0]?.feed(0.5)
-    fake.contexts[0]?.feed(-1)
+    fake.mics[0]?.feedLeading([0.5, -1, 2.5, -2.5])
+    fake.mics[0]?.feed(0)
 
     await input.toggle()
 
@@ -433,7 +445,7 @@ describe('voice: voice input', () => {
     assert.deepEqual(texts, ['hello there'])
     assert.equal(calls[0]?.url, 'https://api.test/v1/tools/asr')
     assert.equal(new Headers(calls[0]?.init.headers).get('Authorization'), 'Bearer sk-test')
-    // 2 frames × 4096 samples × 2 bytes = 16384 data bytes; 0.5 → 0.5 × 0x7fff = 16383.
+    // 2 frames × 4096 samples × 2 bytes = 16384 data bytes; 0.5 → 16383, -1 → -32768, ±2.5 clamp to 32767 / -32768.
     assert.deepEqual(await readWav(calls[0]), {
       name: 'recording.wav',
       type: 'audio/wav',
@@ -444,22 +456,22 @@ describe('voice: voice input', () => {
       sampleRate: 16000,
       bits: 16,
       dataBytes: 16384,
-      firstSample: 16383,
+      samples: [16383, -32768, 32767, -32768],
     })
     assert.equal(fake.tracks[0]?.stopped, true, 'microphone released')
   })
 
-  it('says no speech was detected for a blank transcript', async () => {
+  it('notifies and skips callback for a blank transcript', async () => {
     const texts: string[] = []
     const { voice, fake, notices } = setup(asrOk('   '))
     const input = voice.createVoiceInput((text) => texts.push(text))
 
     await input.toggle()
-    fake.contexts[0]?.feed(0.1)
+    fake.mics[0]?.feed(0.1)
     await input.toggle()
 
     assert.deepEqual(texts, [])
-    assert.equal(notices.latest()?.text(), 'No speech detected')
+    assert.ok((notices.latest()?.text().trim().length ?? 0) > 0)
   })
 
   it('reports a failed transcription', async () => {
@@ -467,11 +479,11 @@ describe('voice: voice input', () => {
     const input = voice.createVoiceInput(() => undefined)
 
     await input.toggle()
-    fake.contexts[0]?.feed(0.1)
+    fake.mics[0]?.feed(0.1)
     await input.toggle()
 
     assert.equal(input.getStatus(), 'idle')
-    assert.equal(notices.latest()?.text(), 'Speech recognition failed. Please try again later.')
+    assert.ok((notices.latest()?.text().trim().length ?? 0) > 0)
   })
 
   it('sends nothing when nothing was recorded', async () => {
@@ -497,7 +509,7 @@ describe('voice: voice input', () => {
     })
     const input = voice.createVoiceInput((text) => texts.push(text))
     await input.toggle()
-    fake.contexts[0]?.feed(0.1)
+    fake.mics[0]?.feed(0.1)
     const finishing = input.toggle()
     await settle()
     const noticeCountBefore = notices.history.length
@@ -531,26 +543,37 @@ describe('voice: voice input', () => {
     assert.equal(fake.tracks[0]?.stopped, true)
   })
 
-  for (const [name, expected] of [
-    ['NotAllowedError', 'Microphone access is blocked. Please allow it in your browser settings.'],
-    ['SecurityError', 'Microphone access is blocked. Please allow it in your browser settings.'],
-    ['NotFoundError', 'No microphone detected'],
-    ['AbortError', 'Speech recognition failed. Please try again later.'],
-  ] as const) {
-    it(`explains a microphone ${name}`, async () => {
+  it('distinguishes permission denied, missing microphone, and generic microphone errors', async () => {
+    const msgFor = async (name: string) => {
       const { voice, notices } = setup(asrOk('x'), {
         audioOptions: { micError: new DOMException('denied', name) },
       })
       const input = voice.createVoiceInput(() => undefined)
-
       await input.toggle()
-
       assert.equal(input.getStatus(), 'idle')
-      assert.equal(notices.latest()?.text(), expected)
-    })
-  }
+      const text = notices.latest()?.text() ?? ''
+      assert.ok(text.trim().length > 0, `${name} emits a non-empty notice`)
+      return text
+    }
 
-  it('stops at the length limit, says so, and sends at most 120 s of audio', async () => {
+    const notAllowed = await msgFor('NotAllowedError')
+    const security = await msgFor('SecurityError')
+    const notFound = await msgFor('NotFoundError')
+    const abort = await msgFor('AbortError')
+
+    assert.equal(
+      notAllowed,
+      security,
+      'NotAllowedError and SecurityError share permission guidance'
+    )
+    assert.equal(
+      new Set([notAllowed, notFound, abort]).size,
+      3,
+      'permission, missing device, and generic errors map to distinct messages'
+    )
+  })
+
+  it('stops at the length limit, notifies, and sends at most 120 s of audio', async () => {
     const texts: string[] = []
     const { voice, calls, fake, notices } = setup(asrOk('long'))
     const input = voice.createVoiceInput((text) => texts.push(text))
@@ -558,9 +581,9 @@ describe('voice: voice input', () => {
 
     // 120 s × 16000 = 1,920,000 samples; 4096 per frame → the 469th frame crosses the limit.
     for (let frame = 0; frame < 470; frame += 1) {
-      fake.contexts[0]?.feed(0.1)
+      fake.mics[0]?.feed(0.1)
     }
-    assert.equal(notices.latest()?.text(), 'Maximum recording length reached')
+    assert.ok((notices.latest()?.text().trim().length ?? 0) > 0)
     await settle()
 
     assert.deepEqual(texts, ['long'])

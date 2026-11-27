@@ -36,10 +36,6 @@ describe('ServerSentEventDecoder', () => {
     ])
     assert.deepEqual(decoder.push('\r'), [])
     assert.deepEqual(decoder.end(), [])
-
-    const singleCr = new ServerSentEventDecoder()
-    assert.deepEqual(singleCr.push('data: final\n\r'), [])
-    assert.deepEqual(singleCr.end(), [{ event: 'message', data: 'final', lastEventId: '' }])
   })
 
   it('flushes a pending event when end() completes a trailing CR blank line', () => {

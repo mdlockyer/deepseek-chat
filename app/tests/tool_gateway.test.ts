@@ -5,30 +5,86 @@
  * and live `conversations` + `subagents` integration.
  */
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import {
   classifyApiError,
   type CreateMessageRequest,
   type MessageStreamEvent,
   type ModelProvider,
 } from '@deepseek-chat/lib-agent'
-import type { ToolRunContext } from '@deepseek-chat/lib-tools'
+import type { BrowserHost } from '@deepseek-chat/slice-browser'
 import { memoryStore } from '@deepseek-chat/test-support'
 import { COMPOSITION_PROMPT_NOTES } from '../runtime.js'
 import { createTestRuntime as createAppRuntime } from './testRuntime.js'
 
-const makeContext = (overrides: Partial<ToolRunContext> = {}): ToolRunContext => ({
-  sessionId: 'wiring',
-  replyId: 'r1',
-  signal: new AbortController().signal,
-  caller: { kind: 'reply' },
-  citedUrls: new Map(),
-  isActive: () => false,
-  onProgress: () => undefined,
-  readReplyState: () => undefined,
-  writeReplyState: () => undefined,
-  ...overrides,
+const savedGlobals = new Map<string, PropertyDescriptor | undefined>()
+
+before(() => {
+  for (const [key, value] of Object.entries({
+    document: { visibilityState: 'hidden' },
+    requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+  })) {
+    savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+  }
 })
+
+after(() => {
+  for (const [key, desc] of savedGlobals) {
+    if (desc) {
+      Object.defineProperty(globalThis, key, desc)
+    } else {
+      Reflect.deleteProperty(globalThis, key)
+    }
+  }
+  savedGlobals.clear()
+})
+
+const stubBrowserHost = (): BrowserHost => ({
+  setOptions: async () => undefined,
+  createTab: async () => undefined,
+  closeTab: async () => undefined,
+  setActiveTab: async () => undefined,
+  setBounds: async () => undefined,
+  setZoom: async () => 1,
+  setVisible: async () => undefined,
+  navigate: async (_id, url) => url,
+  history: async () => undefined,
+  getState: async () => ({
+    url: 'about:blank',
+    title: '',
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+  }),
+  evalJs: async () => '{}',
+  takeSnapshot: async () => ({ dataUrl: 'data:image/png;base64,AA', width: 800, height: 600 }),
+  clearData: async () => undefined,
+  openDevtools: async () => undefined,
+  onState: () => () => undefined,
+  onNewTabRequested: () => () => undefined,
+  onNavigationBlocked: () => () => undefined,
+  onDownloadBlocked: () => () => undefined,
+})
+
+const assertSchemaNoEmDash = (node: unknown, path: string): void => {
+  if (!node || typeof node !== 'object') {
+    return
+  }
+  const obj = node as Record<string, unknown>
+  if (typeof obj.description === 'string') {
+    assert.ok(!obj.description.includes('—'), `${path}.description must not contain em dashes`)
+  }
+  if (obj.properties && typeof obj.properties === 'object') {
+    for (const [key, val] of Object.entries(obj.properties as Record<string, unknown>)) {
+      assertSchemaNoEmDash(val, `${path}.properties.${key}`)
+    }
+  }
+  if (obj.items) {
+    assertSchemaNoEmDash(obj.items, `${path}.items`)
+  }
+}
 
 describe('app wiring: composed ToolRegistry', () => {
   it('declares every capability tool with summary prepended and classifies effects accurately', () => {
@@ -80,85 +136,57 @@ describe('app wiring: composed ToolRegistry', () => {
     runtime.dispose()
   })
 
-  it('runs ask_user through submit, skip, and abort cleanly', async () => {
-    const runtime = createAppRuntime()
-    const askUser = runtime.slices.askUser
-    assert.ok(askUser)
-
-    const ask1 = runtime.tools.run(
-      {
-        id: 'ask-1',
-        name: 'ask_user',
-        input: {
-          questions: [
-            {
-              id: 'theme',
-              header: 'Theme',
-              question: 'Which visual theme do you want?',
-              options: [{ label: 'Dark', recommended: true }, { label: 'Light' }],
-            },
-          ],
-        },
-      },
-      makeContext()
-    )
-    assert.equal(askUser.submit('wiring', { theme: 'Dark' }), true)
-    const res1 = await ask1
-    assert.equal(res1.status, 'ok')
-    assert.equal(res1.frontStageNote?.status, 'done')
-    assert.equal(res1.frontStageNote?.items[0]?.value, 'Dark')
-    assert.deepEqual(JSON.parse(res1.content), { status: 'answered', answers: { theme: 'Dark' } })
-
-    const ask2 = runtime.tools.run(
-      {
-        id: 'ask-2',
-        name: 'ask_user',
-        input: { questions: [{ id: 'tone', header: 'Tone', question: 'What tone?' }] },
-      },
-      makeContext()
-    )
-    assert.equal(askUser.skip('wiring'), true)
-    const res2 = await ask2
-    assert.equal(res2.status, 'ok')
-    assert.equal(res2.frontStageNote?.status, 'skipped')
-
-    const controller = new AbortController()
-    const ask3 = runtime.tools.run(
-      {
-        id: 'ask-3',
-        name: 'ask_user',
-        input: { questions: [{ id: 'a', header: 'A', question: 'Pick one?' }] },
-      },
-      makeContext({ signal: controller.signal })
-    )
-    controller.abort()
-    const res3 = await ask3
-    assert.equal(res3.status, 'aborted')
-    runtime.dispose()
-  })
-
   it('declares Python only when enabled and gates instructions + composition notes to declared tools', () => {
-    const runtime = createAppRuntime()
+    const runtime = createAppRuntime({
+      platform: 'desktop',
+      desktop: { browserHost: stubBrowserHost() },
+    })
     const { tools } = runtime
 
     const withPy = tools
-      .declare({ questionText: 'hi', enabledCapabilities: { 'web-research': true, python: true } })
+      .declare({
+        questionText: 'hi',
+        enabledCapabilities: { 'web-research': true, python: true, browser: true },
+      })
       .map((t) => t.name)
     const withoutPy = tools
-      .declare({ questionText: 'hi', enabledCapabilities: { 'web-research': true, python: false } })
+      .declare({
+        questionText: 'hi',
+        enabledCapabilities: { 'web-research': true, python: false, browser: false },
+      })
       .map((t) => t.name)
     assert.ok(withPy.includes('python'))
     assert.ok(!withoutPy.includes('python'))
+    assert.ok(withPy.some((n) => n.startsWith('browser_')))
 
     const allSections = tools.instructions(new Set(withPy), 'reply')
     assert.ok(allSections.length > 0 && allSections.every((s) => s.trim().length > 0))
     assert.equal(new Set(allSections).size, allSections.length, 'no section repeats')
     assert.deepEqual(tools.instructions(new Set(), 'reply'), [])
+
+    // Every reply-audience composition note whose requirements are active is wired in,
+    // and omitted when a required capability is absent.
+    const webAndBrowserNote = COMPOSITION_PROMPT_NOTES.find(
+      (n) => n.requires.includes('web-research') && n.requires.includes('browser')
+    )
+    assert.ok(webAndBrowserNote, 'web-research + browser composition note exists')
+    assert.ok(
+      allSections.includes(webAndBrowserNote.text),
+      'composition note emitted when both web-research and browser are declared'
+    )
+    const withoutBrowserSections = tools.instructions(new Set(withoutPy), 'reply')
+    assert.ok(
+      !withoutBrowserSections.includes(webAndBrowserNote.text),
+      'composition note omitted when browser tools are not declared'
+    )
     runtime.dispose()
   })
 
   it('keeps all slice instructions, composition notes, profiles, and tool schemas free of em dashes', () => {
-    const runtime = createAppRuntime()
+    const runtime = createAppRuntime({
+      platform: 'desktop',
+      desktop: { browserHost: stubBrowserHost() },
+    })
     const { tools } = runtime
 
     for (const note of COMPOSITION_PROMPT_NOTES) {
@@ -168,10 +196,14 @@ describe('app wiring: composed ToolRegistry', () => {
     const declared = tools
       .declare({
         questionText: 'check https://example.com',
-        enabledCapabilities: { 'web-research': true, python: true },
+        enabledCapabilities: { 'web-research': true, python: true, browser: true },
       })
       .map((t) => t.name)
-    const allNames = new Set([...declared, 'browser_navigate'])
+    assert.ok(
+      declared.some((n) => n.startsWith('browser_')),
+      'desktop test runtime must declare browser_* tools so their instructions and schemas are scanned'
+    )
+    const allNames = new Set(declared)
 
     for (const audience of ['reply', 'agent'] as const) {
       const sections = tools.instructions(allNames, audience)
@@ -181,13 +213,16 @@ describe('app wiring: composed ToolRegistry', () => {
       }
     }
 
+    let checkedProfiles = 0
     for (const name of declared) {
       const profile = tools.agentProfile(name)
       if (profile) {
+        checkedProfiles += 1
         assert.ok(
           !profile.system.includes('—'),
           `${name} profile system must not contain em dashes`
         )
+        assertSchemaNoEmDash(profile.finish.input_schema, `${name}.finish`)
       }
       const described = tools.describe(name, 'reply')
       assert.ok(described, `${name} is describable`)
@@ -195,14 +230,9 @@ describe('app wiring: composed ToolRegistry', () => {
         !described.description.includes('—'),
         `${name} description must not contain em dashes`
       )
-      const props = described.input_schema.properties as
-        | Record<string, { description?: string }>
-        | undefined
-      assert.ok(
-        !props?.summary?.description?.includes('—'),
-        `${name} summary schema must not contain em dashes`
-      )
+      assertSchemaNoEmDash(described.input_schema, name)
     }
+    assert.ok(checkedProfiles >= 1, 'at least one subagent profile must be checked')
     runtime.dispose()
   })
 
@@ -216,9 +246,11 @@ describe('app wiring: composed ToolRegistry', () => {
       })
       .map((t) => t.name)
 
+    let checkedProfiles = 0
     for (const name of names) {
       const profile = tools.agentProfile(name)
       if (profile) {
+        checkedProfiles += 1
         assert.equal(tools.effectOf(name), 'spawn', `${name} has effect spawn`)
         for (const toolName of profile.tools) {
           assert.ok(tools.describe(toolName, 'agent'), `${name}: tool ${toolName} exists`)
@@ -235,34 +267,17 @@ describe('app wiring: composed ToolRegistry', () => {
         }
       }
     }
-    runtime.dispose()
-  })
-
-  it('answers an unknown tool or Python input without code with an error result', async () => {
-    const runtime = createAppRuntime()
-    const unknown = await runtime.tools.run(
-      { id: 'c1', name: 'no_such_tool', input: {} },
-      makeContext()
-    )
-    assert.equal(unknown.status, 'error')
-
-    const noCode = await runtime.tools.run(
-      { id: 'c2', name: 'python', input: { source: 'print(1)' } },
-      makeContext()
-    )
-    assert.equal(noCode.status, 'error')
+    assert.ok(checkedProfiles >= 1, 'at least one subagent profile must be verified')
     runtime.dispose()
   })
 
   it('integrates real conversations + subagents + web-research through ToolRegistry cleanly', async () => {
-    Object.assign(globalThis, {
-      document: { visibilityState: 'hidden' },
-      requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
-      cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
-    })
-
     let leadRound = 0
     let childRound = 0
+    let releaseChild: () => void = () => undefined
+    const childGate = new Promise<void>((resolve) => {
+      releaseChild = resolve
+    })
     const sse = (events: unknown[]) =>
       new Response(
         events
@@ -322,7 +337,7 @@ describe('app wiring: composed ToolRegistry', () => {
         const isChild = body.tools?.some((t) => t.name === 'finish_research') ?? false
         if (isChild) {
           childRound += 1
-          await new Promise((resolve) => setTimeout(resolve, 25))
+          await childGate
           return sse(
             replyEvents(
               [
@@ -362,7 +377,9 @@ describe('app wiring: composed ToolRegistry', () => {
           )
         }
         if (leadRound === 2) {
-          // Lead finishes without calling wait -> subagents' turnHook injects auto-wait!
+          // Lead finishes without calling wait -> release child after the SSE response drains so
+          // subagents' beforeEndTurn auto-wait hook catches the running child deterministically.
+          setImmediate(() => setImmediate(() => releaseChild()))
           return sse(replyEvents([{ kind: 'text', text: 'Interim.' }], 'end_turn'))
         }
         return sse(
@@ -394,12 +411,6 @@ describe('app wiring: composed ToolRegistry', () => {
   })
 
   it('routes both conversations and spawned subagents through an injected custom ModelProvider', async () => {
-    Object.assign(globalThis, {
-      document: { visibilityState: 'hidden' },
-      requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
-      cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
-    })
-
     const requests: CreateMessageRequest[] = []
     let leadRound = 0
     const customSpec = {

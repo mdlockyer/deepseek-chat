@@ -286,6 +286,23 @@ describe('EventLog causal envelopes', () => {
     assert.deepEqual(evicted, ['a'])
     assert.equal(reported.length, 2)
   })
+
+  it('still throws CausalLoopError even when onHandlerError is configured', () => {
+    const reported: unknown[] = []
+    const log = new EventLog({
+      maxHops: 3,
+      onHandlerError: (error) => reported.push(error),
+    })
+    log.subscribe<Ping>('Ping', (envelope) => {
+      log.publish<Pong>({ type: 'Pong', n: envelope.fact.n + 1 })
+    })
+    log.subscribe<Pong>('Pong', (envelope) => {
+      log.publish<Ping>({ type: 'Ping', n: envelope.fact.n + 1 })
+    })
+
+    assert.throws(() => log.publish<Ping>({ type: 'Ping', n: 0 }), CausalLoopError)
+    assert.deepEqual(reported, [], 'CausalLoopError must propagate instead of being swallowed')
+  })
 })
 
 describe('EventLog history', () => {
@@ -300,6 +317,14 @@ describe('EventLog history', () => {
       log.history().map((envelope) => (envelope.fact as Ping).n),
       [3, 4, 5]
     )
+  })
+
+  it('records zero envelopes when historyLimit is 0', () => {
+    const log = new EventLog({ historyLimit: 0 })
+    log.publish<Ping>({ type: 'Ping', n: 1 })
+    log.publishSticky<Counter>('k', { type: 'Counter', value: 2 })
+    log.tombstone('Counter', 'k')
+    assert.deepEqual(log.history(), [])
   })
 
   it('rejects invalid construction options', () => {

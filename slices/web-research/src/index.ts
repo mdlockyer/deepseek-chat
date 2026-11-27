@@ -100,6 +100,10 @@ export type WebResearchDeps = {
   /** Optional local desktop scraper for `web_scrape`; `null` or omitted uses Firecrawl. */
   readonly localScrape?: LocalScraper | null
   readonly params?: Partial<FirecrawlParams>
+  /** Optional clock for rate-limit windows; defaults to `Date.now`. */
+  readonly clock?: () => number
+  /** Optional abortable wait for rate-limit/backoff pauses; defaults to `setTimeout`. */
+  readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>
 }
 
 export type WebResearchSlice = {
@@ -219,14 +223,18 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
   const params: FirecrawlParams = { ...DEFAULT_FIRECRAWL_PARAMS, ...deps.params }
   const localScrape = deps.localScrape ?? null
   const hasLocalScrape = localScrape !== null
-  const limiter = createFirecrawlLimiter({
-    rateWindowMs: params.rateWindowMs,
-    keylessRatePerMinute: params.keylessRatePerMinute,
-    keyedRatePerMinute: params.keyedRatePerMinute,
-    maxConcurrentRequests: params.maxConcurrentRequests,
-    backoff429Ms: params.backoff429Ms,
-    maxCreditsPerReply: params.maxCreditsPerReply,
-  })
+  const limiter = createFirecrawlLimiter(
+    {
+      rateWindowMs: params.rateWindowMs,
+      keylessRatePerMinute: params.keylessRatePerMinute,
+      keyedRatePerMinute: params.keyedRatePerMinute,
+      maxConcurrentRequests: params.maxConcurrentRequests,
+      backoff429Ms: params.backoff429Ms,
+      maxCreditsPerReply: params.maxCreditsPerReply,
+    },
+    deps.clock,
+    deps.wait
+  )
   const localScrapeGate = createConcurrencyGate(params.maxLocalScrapeConcurrency)
   const client = createFirecrawlClient(deps.fetch, params, {
     onRateLimited: () => limiter.noteRateLimited(),

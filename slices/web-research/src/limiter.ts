@@ -79,7 +79,8 @@ export type FirecrawlLimiter = {
 
 export const createFirecrawlLimiter = (
   config: LimiterConfig,
-  clock: () => number = () => Date.now()
+  clock: () => number = () => Date.now(),
+  wait: (ms: number, signal: AbortSignal) => Promise<void> = sleepAbortable
 ): FirecrawlLimiter => {
   const timestamps: number[] = []
   const replyCredits = new Map<string, number>()
@@ -155,7 +156,7 @@ export const createFirecrawlLimiter = (
         inFlight += 1
         return makeLease()
       }
-      await sleepAbortable(waitMs, signal)
+      await wait(waitMs, signal)
     }
   }
 

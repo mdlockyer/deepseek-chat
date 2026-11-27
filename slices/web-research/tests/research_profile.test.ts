@@ -272,15 +272,26 @@ describe('web-research: shared rate limiter, credit budget, and agent wording', 
   it('never exceeds the configured rate across a concurrent burst from five runs', async () => {
     const rateWindowMs = 80
     const rateCap = 3
+    let virtualNow = 1_000
+    const waits: number[] = []
     const requestTimes: number[] = []
 
     const web = createWebResearchSlice({
       fetch: async () => {
-        requestTimes.push(Date.now())
+        requestTimes.push(virtualNow)
         return json({ success: true, data: { web: [{ url: 'https://a.example', title: 'A' }] } })
       },
       store: memoryStore(),
       secret: null,
+      clock: () => virtualNow,
+      wait: async (ms, signal) => {
+        if (signal.aborted) {
+          throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+        }
+        waits.push(ms)
+        virtualNow += ms
+        await Promise.resolve()
+      },
       params: {
         rateWindowMs,
         keylessRatePerMinute: rateCap,
@@ -303,19 +314,19 @@ describe('web-research: shared rate limiter, credit budget, and agent wording', 
     const outcomes = await Promise.all(tasks)
     assert.ok(outcomes.every((o) => o.status === 'ok'))
     assert.equal(requestTimes.length, 8)
+    assert.ok(waits.length >= 2, 'burst exceeding rateCap must pause across window boundaries')
 
-    // Sliding window check: in every window of length (rateWindowMs - 10ms tolerance), count <= rateCap.
-    const strictSpan = rateWindowMs - 10
+    // Exact sliding-window check on deterministic virtual timestamps: count < rateWindowMs <= rateCap.
     for (let i = 0; i < requestTimes.length; i += 1) {
       let inWindow = 0
       for (let j = i; j < requestTimes.length; j += 1) {
-        if (requestTimes[j] - requestTimes[i] < strictSpan) {
+        if (requestTimes[j] - requestTimes[i] < rateWindowMs) {
           inWindow += 1
         }
       }
       assert.ok(
         inWindow <= rateCap,
-        `observed ${inWindow} requests within ${strictSpan}ms (cap ${rateCap})`
+        `observed ${inWindow} requests within ${rateWindowMs}ms (cap ${rateCap})`
       )
     }
   })
@@ -434,11 +445,30 @@ describe('web-research: shared rate limiter, credit budget, and agent wording', 
   it('caps simultaneous in-flight Firecrawl requests at maxConcurrentRequests', async () => {
     let inFlight = 0
     let maxInFlight = 0
+    let started = 0
+    const releases: (() => void)[] = []
+    let notifyEntered: (() => void) | null = null
+    const waitForStarted = async (target: number) => {
+      while (started < target) {
+        await new Promise<void>((resolve) => {
+          notifyEntered = resolve
+        })
+      }
+      for (let i = 0; i < 4; i += 1) {
+        await Promise.resolve()
+      }
+    }
+
     const web = createWebResearchSlice({
       fetch: async (_url, init) => {
+        started += 1
         inFlight += 1
         maxInFlight = Math.max(maxInFlight, inFlight)
-        await new Promise((resolve) => setTimeout(resolve, 15))
+        notifyEntered?.()
+        notifyEntered = null
+        await new Promise<void>((resolve) => {
+          releases.push(resolve)
+        })
         inFlight -= 1
         const body = JSON.parse(String(init.body)) as { url: string }
         return json({
@@ -455,10 +485,11 @@ describe('web-research: shared rate limiter, credit budget, and agent wording', 
         keylessRatePerMinute: 1000,
         maxConcurrentRequests: 2,
         maxCreditsPerReply: 100,
+        scrapeTimeoutMs: 2_000,
       },
     })
 
-    const results = await Promise.all(
+    const all = Promise.all(
       Array.from({ length: 6 }, (_, i) =>
         web.run(
           'web_scrape',
@@ -467,21 +498,27 @@ describe('web-research: shared rate limiter, credit budget, and agent wording', 
         )
       )
     )
+    for (const expectedStarted of [2, 4, 6]) {
+      await waitForStarted(expectedStarted)
+      assert.equal(started, expectedStarted, 'only 2 requests should enter each wave')
+      assert.equal(inFlight, 2, 'exactly maxConcurrentRequests should be active')
+      releases.splice(0, 2).forEach((release) => release())
+    }
+    const results = await all
     assert.ok(results.every((r) => r.status === 'ok'))
     assert.equal(maxInFlight, 2)
   })
 
-  it('automatically retries transient keyed HTTP 429s, skips retry on keyless or credit-exhausted 429s, and refunds credits on failures', async () => {
-    // 1. Keyed transient 429 twice then 200 -> succeeds and charges only 1 credit.
+  it('automatically retries transient keyed HTTP 429s with backoff, exhausts after max429Retries, skips keyless/credit-exhausted 429s, and refunds credits', async () => {
+    // 1. Keyed transient 429 twice (no Retry-After -> exponential backoff) then 200 -> succeeds and charges 1 credit.
+    let virtualNow = 0
+    const backoffWaits: number[] = []
     let transientCalls = 0
     const keyedTransient = createWebResearchSlice({
       fetch: async () => {
         transientCalls += 1
         if (transientCalls <= 2) {
-          return new Response(JSON.stringify({ error: 'Rate limit exceeded' }), {
-            status: 429,
-            headers: { 'Content-Type': 'application/json', 'Retry-After': '0' },
-          })
+          return json({ error: 'Rate limit exceeded' }, 429)
         }
         return json({
           success: true,
@@ -493,9 +530,15 @@ describe('web-research: shared rate limiter, credit budget, and agent wording', 
       },
       store: memoryStore({ 'chat-demo:firecrawl-api-key': 'fc-key' }),
       secret: null,
+      clock: () => virtualNow,
+      wait: async (ms) => {
+        backoffWaits.push(ms)
+        virtualNow += ms
+        await Promise.resolve()
+      },
       params: {
         keyedRatePerMinute: 100,
-        backoff429Ms: 5,
+        backoff429Ms: 50,
         max429Retries: 3,
         maxCreditsPerReply: 1,
       },
@@ -508,6 +551,52 @@ describe('web-research: shared rate limiter, credit budget, and agent wording', 
     )
     assert.equal(recovered.status, 'ok')
     assert.equal(transientCalls, 3)
+    assert.deepEqual(backoffWaits, [50, 100], '429 retries apply exponential backoff')
+
+    // 1b. Persistent keyed 429 stops after max429Retries + 1 attempts and refunds reserved credit.
+    let exhaustedCalls = 0
+    let alwaysFail = true
+    let exhaustedNow = 0
+    const keyedExhausted = createWebResearchSlice({
+      fetch: async (_url, init) => {
+        exhaustedCalls += 1
+        if (alwaysFail) {
+          return json({ error: 'Rate limit exceeded' }, 429)
+        }
+        const body = JSON.parse(String(init.body)) as { url: string }
+        return json({
+          success: true,
+          data: { markdown: 'ok', metadata: { sourceURL: body.url, statusCode: 200 } },
+        })
+      },
+      store: memoryStore({ 'chat-demo:firecrawl-api-key': 'fc-key' }),
+      secret: null,
+      clock: () => exhaustedNow,
+      wait: async (ms) => {
+        exhaustedNow += ms
+        await Promise.resolve()
+      },
+      params: {
+        keyedRatePerMinute: 100,
+        backoff429Ms: 25,
+        max429Retries: 2,
+        maxCreditsPerReply: 1,
+      },
+    })
+    const exhausted = await keyedExhausted.run(
+      'web_scrape',
+      { url: 'https://r.example/exhausted' },
+      { signal: new AbortController().signal, replyKey: 'rep-exhaust' }
+    )
+    assert.equal(exhausted.status, 'error')
+    assert.equal(exhaustedCalls, 3, 'initial call + 2 retries')
+    alwaysFail = false
+    const afterExhaustRefund = await keyedExhausted.run(
+      'web_scrape',
+      { url: 'https://r.example/ok-after' },
+      { signal: new AbortController().signal, replyKey: 'rep-exhaust' }
+    )
+    assert.equal(afterExhaustRefund.status, 'ok', 'exhausted 429 must refund reserved credit')
 
     // 2. Permanent credit exhaustion 429 does NOT retry and refunds its reserved credit.
     let permCalls = 0
@@ -528,7 +617,7 @@ describe('web-research: shared rate limiter, credit budget, and agent wording', 
       secret: null,
       params: {
         keyedRatePerMinute: 100,
-        backoff429Ms: 5,
+        backoff429Ms: 0,
         max429Retries: 3,
         maxCreditsPerReply: 1,
       },
@@ -561,7 +650,7 @@ describe('web-research: shared rate limiter, credit budget, and agent wording', 
       },
       store: memoryStore(),
       secret: null,
-      params: { backoff429Ms: 5, max429Retries: 3 },
+      params: { backoff429Ms: 0, max429Retries: 3 },
     })
     const keylessErr = await keyless.run(
       'web_search',

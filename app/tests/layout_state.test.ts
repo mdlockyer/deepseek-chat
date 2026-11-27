@@ -1,14 +1,32 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import type { Session } from '@deepseek-chat/slice-conversations'
 import { memoryStore } from '@deepseek-chat/test-support'
 import { INITIAL_SIDER_LAYOUT, stepSiderLayout } from '../layout.js'
 import { createTestRuntime as createAppRuntime, memorySessionStore } from './testRuntime.js'
 
-Object.assign(globalThis, {
-  document: { visibilityState: 'hidden' },
-  requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
-  cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+const savedGlobals = new Map<string, PropertyDescriptor | undefined>()
+
+before(() => {
+  for (const [key, value] of Object.entries({
+    document: { visibilityState: 'hidden' },
+    requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+  })) {
+    savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+  }
+})
+
+after(() => {
+  for (const [key, desc] of savedGlobals) {
+    if (desc) {
+      Object.defineProperty(globalThis, key, desc)
+    } else {
+      Reflect.deleteProperty(globalThis, key)
+    }
+  }
+  savedGlobals.clear()
 })
 
 const usage = {

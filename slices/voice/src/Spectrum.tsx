@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { SpectrumAnalyser } from './audio.js'
 import styles from './Spectrum.module.css'
 
 /** 与设计稿一致：2px 宽、3px 间距，静止 5px，最高 36px */
@@ -21,7 +22,7 @@ const TILT_DB_PER_OCTAVE = 4
  * 录音中的实时频谱：从左到右依次是低频到高频，按对数分段。
  * 每帧直接改 transform，不触发 React 渲染。
  */
-export const Spectrum = ({ getAnalyser }: { getAnalyser: () => AnalyserNode | null }) => {
+export const Spectrum = ({ getAnalyser }: { getAnalyser: () => SpectrumAnalyser | null }) => {
   const rootRef = useRef<HTMLDivElement>(null)
   const [count, setCount] = useState(0)
   const [reduced, setReduced] = useState(

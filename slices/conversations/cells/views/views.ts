@@ -1,13 +1,20 @@
 import type { DeliveredFileRef } from '@deepseek-chat/lib-tools'
 import type { ComponentType } from 'react'
 
+export type VoiceAnalyser = {
+  readonly frequencyBinCount: number
+  readonly fftSize: number
+  readonly context: { readonly sampleRate: number }
+  getFloatFrequencyData(array: Float32Array<ArrayBuffer>): void
+}
+
 /** Voice input in the composer and read-aloud on replies (optional: null when voice slice is unmounted). */
 export type VoiceViews = {
   readonly useVoiceInput: (onTranscript: (text: string) => void) => {
     readonly status: 'idle' | 'recording' | 'transcribing'
     readonly seconds: number
     readonly available: boolean
-    readonly getAnalyser: () => AnalyserNode | null
+    readonly getAnalyser: () => VoiceAnalyser | null
     readonly toggle: () => Promise<void> | void
     readonly cancel: () => void
   }
@@ -17,7 +24,7 @@ export type VoiceViews = {
     seconds: number
     onClick: () => void
   }>
-  readonly Spectrum: ComponentType<{ getAnalyser: () => AnalyserNode | null }>
+  readonly Spectrum: ComponentType<{ getAnalyser: () => VoiceAnalyser | null }>
   readonly ReadAloudButton: ComponentType<{ messageId: string; text: string }>
 }
 

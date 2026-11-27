@@ -19,7 +19,7 @@ import { createUseVoiceInput, createVoiceInput, type VoiceInput } from './voiceI
 import { createVoicePreference } from './voicePreference.js'
 import { createVoiceSetting } from './VoiceSetting.js'
 
-export type { AudioContextLike, VoiceAudio } from './audio.js'
+export type { MicCapture, PcmPlaybackSink, SpectrumAnalyser, VoiceAudio } from './audio.js'
 export type { ReadAloudState } from './readAloud.js'
 export type { TtsVoice } from './speechApi.js'
 export type { VoiceInputStatus } from './voiceInput.js'

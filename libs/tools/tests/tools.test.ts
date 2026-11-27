@@ -165,4 +165,94 @@ describe('lib-tools: createToolRegistry', () => {
     )
     assert.deepEqual(sections, [{ title: 'Alpha facts', lines: ['- alpha_run'] }])
   })
+
+  it('exposes describe, agentProfile, presenterFor, toggles, snapshotEnabled, statesByCapability, and turnHooks (SPEC Guarantee 3)', () => {
+    let alphaEnabled = true
+    const presenter = {
+      summarize: () => ({ lane: 'alpha', liveVerb: 'Running' }),
+      renderActivity: () => null,
+    }
+    const profile = {
+      thinking: false,
+      system: 'Child prompt',
+      tools: ['beta_run'],
+      context: 'clean' as const,
+      finish: {
+        name: 'finish_alpha',
+        description: 'Done.',
+        input_schema: { type: 'object', properties: {} },
+      },
+      limits: { maxRounds: 2, maxToolCalls: 4 },
+      task: () => ({ kind: 'ok' as const, message: 'go' }),
+      complete: async () => ({ content: 'ok', sources: [] }),
+    }
+    const alpha: ToolCapability = {
+      ...makeEchoCapability('alpha', 'alpha_run'),
+      toggle: {
+        id: 'alpha',
+        label: () => 'Alpha',
+        icon: null,
+        isEnabled: () => alphaEnabled,
+        setEnabled: (next) => {
+          alphaEnabled = next
+        },
+        subscribe: () => () => undefined,
+      },
+      describe: (name, audience) =>
+        name === 'alpha_run' && audience === 'reply'
+          ? {
+              name: 'alpha_run',
+              description: 'Reply-only alpha tool.',
+              input_schema: {
+                type: 'object',
+                required: ['value'],
+                properties: { value: { type: 'string' } },
+              },
+            }
+          : null,
+      agentProfile: (name) => (name === 'alpha_run' ? profile : null),
+      presenter,
+      buildCompactionLedger: (_entries, states) =>
+        states.length > 0 ? { title: 'Alpha states', lines: states.map((s) => String(s)) } : null,
+      turnHooks: { onReplyHydrated: (s) => s },
+    }
+    const beta = makeEchoCapability('beta', 'beta_run')
+    const reg = createToolRegistry([alpha, beta])
+
+    // toggles & snapshotEnabled reflect live toggle state
+    assert.deepEqual(
+      reg.toggles.map((t) => t.id),
+      ['alpha']
+    )
+    assert.deepEqual(reg.snapshotEnabled(), { alpha: true })
+    reg.toggles[0]?.setEnabled(false)
+    assert.deepEqual(reg.snapshotEnabled(), { alpha: false })
+
+    // describe prefers explicit cap.describe(name, audience), falls back to declare(), and wraps summary
+    const describedReply = reg.describe('alpha_run', 'reply')
+    assert.ok(describedReply)
+    assert.equal(describedReply.description, 'Reply-only alpha tool.')
+    assert.equal(
+      Object.keys(describedReply.input_schema.properties as Record<string, unknown>)[0],
+      'summary'
+    )
+    const describedAgent = reg.describe('alpha_run', 'agent')
+    assert.ok(describedAgent)
+    assert.equal(describedAgent.description, 'Echo tool for alpha.')
+    assert.equal(reg.describe('unknown', 'reply'), null)
+
+    // agentProfile, presenterFor, turnHooks, and statesByCapability in buildCompactionLedger
+    assert.equal(reg.agentProfile('alpha_run'), profile)
+    assert.equal(reg.agentProfile('beta_run'), null)
+    assert.equal(reg.presenterFor('alpha', 'alpha_run'), presenter)
+    assert.equal(reg.presenterFor(undefined, 'alpha_run'), presenter)
+    assert.equal(reg.presenterFor('beta', 'beta_run'), null)
+    assert.deepEqual(
+      reg.turnHooks.map((h) => h.capabilityId),
+      ['alpha']
+    )
+    assert.deepEqual(reg.buildCompactionLedger(new Map(), new Map([['alpha', ['state-v1']]])), [
+      { title: 'Alpha states', lines: ['state-v1'] },
+    ])
+  })
 })

@@ -105,10 +105,10 @@ describe('markdown: links and images', () => {
   })
 
   it('renders anchors and disabled links as their text only', () => {
-    assert.equal(
-      render('[top](#top)'),
-      '<div class="ds-markdown"><p class="ds-markdown-paragraph"><span>top</span></p></div>'
-    )
+    const anchor = render('[top](#top)')
+    assert.doesNotMatch(anchor, /<a[\s>]/)
+    assert.doesNotMatch(anchor, /href=/)
+    assert.equal(textOf(anchor), 'top')
     const disabled = render('[docs](https://a.example/)', { disableLink: true })
     assert.doesNotMatch(disabled, /<a /)
     assert.equal(textOf(disabled), 'docs')

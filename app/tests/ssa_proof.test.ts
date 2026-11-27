@@ -8,9 +8,8 @@
  * 4. Spine EventLog causal envelopes, sticky replay for late subscribers, and tombstone eviction.
  */
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import type { ToolCapability } from '@deepseek-chat/lib-tools'
-import type { BrowserControlTakenOver } from '@deepseek-chat/spine/facts/browser'
 import type {
   ActiveSessionChanged,
   SessionDeleted,
@@ -22,10 +21,28 @@ import { memoryStore } from '@deepseek-chat/test-support'
 import type { EnabledSlices } from '../runtime.js'
 import { createTestRuntime as createAppRuntime } from './testRuntime.js'
 
-Object.assign(globalThis, {
-  document: { visibilityState: 'hidden' },
-  requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
-  cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+const savedGlobals = new Map<string, PropertyDescriptor | undefined>()
+
+before(() => {
+  for (const [key, value] of Object.entries({
+    document: { visibilityState: 'hidden' },
+    requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+  })) {
+    savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+  }
+})
+
+after(() => {
+  for (const [key, desc] of savedGlobals) {
+    if (desc) {
+      Object.defineProperty(globalThis, key, desc)
+    } else {
+      Reflect.deleteProperty(globalThis, key)
+    }
+  }
+  savedGlobals.clear()
 })
 
 type ScriptStep =
@@ -200,6 +217,9 @@ const createCalculatorSlice = (deps: {
   return {
     capability,
     getSessionCount: (sessionId: string) => countsBySession.get(sessionId) ?? 0,
+    onSessionDeleted: (sessionId: string) => {
+      countsBySession.delete(sessionId)
+    },
     setEnabled,
     dispose: () => {
       listeners.clear()
@@ -215,7 +235,7 @@ describe('SSA Proof 1: Multi-instance isolation in the same process', () => {
     const apiB = makeSseFetch(() => ({ text: 'Reply from B' }))
 
     const runtimeA = createAppRuntime({
-      store: memoryStore({ 'chat-demo:api-key': 'sk-a', 'chat-demo:thinking': 'true' }),
+      store: memoryStore({ 'chat-demo:api-key': 'sk-a', 'chat-demo:thinking': 'false' }),
       fetch: apiA.fetch,
       autoTitle: false,
     })
@@ -225,26 +245,25 @@ describe('SSA Proof 1: Multi-instance isolation in the same process', () => {
       autoTitle: false,
     })
 
-    await runtimeA.slices.conversations.commands.init()
-    await runtimeB.slices.conversations.commands.init()
+    await Promise.all([runtimeA.hydrate(), runtimeB.hydrate()])
 
-    // Mutate locale, theme, toggles, and send a message ONLY in Runtime A.
+    // Mutate locale, theme, thinking, toggles, and send a message ONLY in Runtime A.
     runtimeA.slices.preferences?.setLocale('zh-CN')
     runtimeA.slices.preferences?.setThemePreference('dark')
-    runtimeA.slices.conversations.setThinking(false)
+    runtimeA.slices.conversations.setThinking(true)
     runtimeA.tools.toggles.find((t) => t.id === 'web-research')?.setEnabled(true)
     runtimeA.slices.conversations.commands.setDraft(null, 'Hello A')
     assert.equal(runtimeA.slices.conversations.commands.send(null), true)
     await runtimeA.slices.conversations.commands.whenIdle()
 
-    // Runtime A has 1 session, zh-CN locale & dark theme; Runtime B is completely untouched.
+    // Runtime A has 1 session, zh-CN locale, dark theme, thinking=true; Runtime B is untouched.
     assert.equal(runtimeA.locale.get(), 'zh-CN')
     assert.equal(runtimeB.locale.get(), 'en-US')
     assert.equal(runtimeA.slices.preferences?.getThemePreference(), 'dark')
     assert.equal(runtimeB.slices.preferences?.getThemePreference(), 'system')
     assert.equal(runtimeA.slices.conversations.getState().sessions.length, 1)
     assert.equal(runtimeB.slices.conversations.getState().sessions.length, 0)
-    assert.equal(runtimeA.slices.conversations.getThinking(), false)
+    assert.equal(runtimeA.slices.conversations.getThinking(), true)
     assert.equal(runtimeB.slices.conversations.getThinking(), false)
     assert.equal(
       runtimeB.tools.toggles.find((t) => t.id === 'web-research')?.isEnabled(),
@@ -257,14 +276,35 @@ describe('SSA Proof 1: Multi-instance isolation in the same process', () => {
       false
     )
 
-    // Dispose A; verify B still functions completely independently.
-    runtimeA.dispose()
-    const beforeDisposeFactsA = runtimeA.log.history().length
-    runtimeA.log.publish<BrowserControlTakenOver>({
-      type: 'BrowserControlTakenOver',
-      sessionId: 'gone',
+    // Dispose A; verify listeners detached cleanly and B still functions independently.
+    let prefCallsAfterDispose = 0
+    runtimeA.slices.preferences?.subscribe(() => {
+      prefCallsAfterDispose += 1
     })
-    assert.equal(runtimeA.log.history().length, beforeDisposeFactsA + 1)
+    const activeBeforeDispose = runtimeA.rightPanel.useStore.getState().activeSessionId
+    assert.ok(activeBeforeDispose, 'rightPanel tracked active session before dispose')
+    const layoutModeBeforeDispose = runtimeA.layout.getState().mode
+    runtimeA.dispose()
+
+    runtimeA.slices.preferences?.setThemePreference('light')
+    const releaseOverlay = runtimeA.overlays.acquire()
+    assert.equal(
+      runtimeA.rightPanel.useStore.getState().overlayLocks,
+      0,
+      'disposed overlay bridge must stop reacting'
+    )
+    releaseOverlay()
+    runtimeA.log.publish<ActiveSessionChanged>({
+      type: 'ActiveSessionChanged',
+      sessionId: null,
+    })
+    assert.equal(prefCallsAfterDispose, 0, 'disposed preferences subscribers must not fire')
+    assert.equal(
+      runtimeA.rightPanel.useStore.getState().activeSessionId,
+      activeBeforeDispose,
+      'disposed rightPanel must stop reacting to EventLog facts'
+    )
+    assert.equal(runtimeA.layout.getState().mode, layoutModeBeforeDispose)
 
     runtimeB.slices.conversations.commands.setDraft(null, 'Hello B')
     assert.equal(runtimeB.slices.conversations.commands.send(null), true)
@@ -303,7 +343,7 @@ describe('SSA Proof 2: Minimal boot & N-1 optional slice omission matrix', () =>
       assert.equal(runtime.slices[key], null, `${key} is unmounted`)
     }
 
-    await runtime.slices.conversations.commands.init()
+    await runtime.hydrate()
     runtime.slices.conversations.commands.setDraft(null, 'Ping bare chat')
     assert.equal(runtime.slices.conversations.commands.send(null), true)
     await runtime.slices.conversations.commands.whenIdle()
@@ -326,7 +366,7 @@ describe('SSA Proof 2: Minimal boot & N-1 optional slice omission matrix', () =>
         autoTitle: false,
       })
       assert.equal(runtime.slices[omitted], null, `${omitted} omitted`)
-      await runtime.slices.conversations.commands.init()
+      await runtime.hydrate()
       runtime.slices.conversations.commands.setDraft(null, `Test without ${omitted}`)
       assert.equal(runtime.slices.conversations.commands.send(null), true)
       await runtime.slices.conversations.commands.whenIdle()
@@ -372,9 +412,9 @@ describe('SSA Proof 3: Zero-touch drop-in synthetic capability slice', () => {
       extraCapabilities: [calc.capability],
       autoTitle: false,
     })
-    // Also subscribe calc to runtime's EventLog for SessionDeleted cleanup proof.
-    const unsubCalcDelete = runtime.log.subscribe<SessionDeleted>('SessionDeleted', () => {
-      calc.dispose()
+    // Subscribe calc to runtime's EventLog scoped by fact.sessionId for SessionDeleted cleanup.
+    const unsubCalcDelete = runtime.log.subscribe<SessionDeleted>('SessionDeleted', ({ fact }) => {
+      calc.onSessionDeleted(fact.sessionId)
     })
 
     // 1. Composer toggle auto-discovered and persisted under chat-demo:calc.
@@ -449,7 +489,9 @@ describe('SSA Proof 3: Zero-touch drop-in synthetic capability slice', () => {
         : ''
     assert.match(restoredText, /Calculated 6 \* 7 = 42/)
 
-    // 6. Session deletion cleans up drop-in state via Spine SessionDeleted fact.
+    // 6. Session deletion cleans up only the deleted sessionId via Spine SessionDeleted fact.
+    runtime.log.publish<SessionDeleted>({ type: 'SessionDeleted', sessionId: 'unrelated-session' })
+    assert.equal(calc.getSessionCount(sid), 1, 'unrelated SessionDeleted must not clear sid')
     await runtime.slices.conversations.commands.removeSession(sid)
     assert.equal(calc.getSessionCount(sid), 0)
 
