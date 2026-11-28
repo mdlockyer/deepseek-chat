@@ -42,6 +42,17 @@ const TRACE_FLOW = [
   `.${styles.traceFooter}`,
 ].join(', ')
 
+const tracksEqual = (a: readonly LiveTrack[], b: readonly LiveTrack[]): boolean =>
+  a.length === b.length &&
+  a.every(
+    (item, index) =>
+      item.id === b[index].id &&
+      item.callId === b[index].callId &&
+      item.label === b[index].label &&
+      item.detail === b[index].detail &&
+      item.status === b[index].status
+  )
+
 const useNoInspection = () => null
 const useNotShown = () => false
 
@@ -120,13 +131,17 @@ export const ReplyArea = memo(function ReplyArea({
 
   useLayoutEffect(() => {
     if (liveTracks && liveTracks.length > 0) {
-      setCachedTracks({ tracks: liveTracks, overflow: overflowTracks })
+      setCachedTracks((prev) =>
+        prev.overflow === overflowTracks && tracksEqual(prev.tracks, liveTracks)
+          ? prev
+          : { tracks: liveTracks, overflow: overflowTracks }
+      )
     }
   }, [liveTracks, overflowTracks])
 
   useLayoutEffect(() => {
     if (liveDetail) {
-      setCachedDetail(liveDetail)
+      setCachedDetail((prev) => (prev === liveDetail ? prev : liveDetail))
     }
   }, [liveDetail])
 
