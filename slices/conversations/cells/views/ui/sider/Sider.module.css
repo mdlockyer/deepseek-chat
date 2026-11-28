@@ -105,7 +105,13 @@
 
   .newChatIcon {
     display: flex;
-    margin-right: var(--ui-space-1-5);
+    margin-right: var(--ui-space-2);
+    transform: translateY(-0.5px);
+
+    > svg {
+      width: 15px;
+      height: 15px;
+    }
   }
 
   .listWrap {
