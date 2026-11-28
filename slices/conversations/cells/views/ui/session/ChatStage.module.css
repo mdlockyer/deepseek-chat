@@ -41,6 +41,10 @@
     background: var(--ui-surface-canvas);
   }
 
+  .stage[data-mode='chat'] .composerSlot {
+    padding-bottom: var(--ui-space-1-5);
+  }
+
   .stage[data-mode='welcome'] .composerSlot {
     width: calc(
       var(--message-list-max-width) - var(--message-list-padding-horizontal) * 2 -
@@ -85,7 +89,7 @@
 
   @media not all and (min-width: 768px) {
     .composerSlot {
-      padding-bottom: env(safe-area-inset-bottom);
+      padding-bottom: calc(var(--ui-space-1-5) + env(safe-area-inset-bottom));
     }
   }
 
