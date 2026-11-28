@@ -14,7 +14,7 @@ shared rate limiter, concurrency cap, per-reply credit budget, and per-reply scr
 | :----------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------- |
 | `toolNames`                                                                    | `{ search: 'web_search', scrape: 'web_scrape' }`. Persisted in history; never rename.                             |
 | `declareTools({ searchEnabled, questionText })`, `handles(name)`               | Tool declaration (invariant 1) and direct-call ownership (`web_search`, `web_scrape`).                            |
-| `instructions`, `instructionsFor(audience, declaredNames?)`                    | Static prompt section worded for `reply` or `agent` callers, interpolating configured parameters and scrape mode. |
+| `instructions`, `instructionsFor(audience)`                                    | Static prompt section worded for `reply` or `agent` callers, interpolating configured parameters and scrape mode. |
 | `capability`                                                                   | `ToolCapability` (`id: 'web-research'`, `chat-demo:search`, `effectOf: 'read'`, presenter, archive codec).        |
 | `run(name, input, { signal, inputJson?, citedUrls?, caller?, replyKey? })`     | Runs one call through limiter and credit budget; always resolves to `WebToolResult`.                              |
 | `verifyKey`, `getApiKey`, `getKeyState`, `useKeyState`, `hydrate`, `setApiKey` | Keyless/keyed state, desktop secret hydration & legacy migration, credit-free verification.                       |

@@ -34,10 +34,12 @@ stateless verification over child tool results.
 4. **Stateless deterministic quote verification.** `researchProfile` runs with `context: 'clean'`,
    `finishMode: 'tool'` (`finish_research`), and `tools: ['web_search', 'web_scrape', 'read_file', 'list_files']`.
    `task` accepts non-blank `task` or `objective` and rejects blank inputs. `complete(output, run)`
-   marks a cited source `'verified'` iff its non-empty verbatim quote matches (after whitespace
-   normalization or inline Markdown stripping, with ordered `...`/`…` spans) the content of a
-   successful `web_scrape` tool result in `run.toolResults` matching that URL; `web_search`
-   snippets never verify a quote.
+   marks a cited source `'verified'` iff its non-empty verbatim quote matches (after stripping the
+   `Title:`/`URL:` scrape header, stripping inline and block-level Markdown formatting, and
+   normalizing whitespace, with ordered `...`/`…` spans) the scraped body content of a successful
+   `web_scrape` tool result in `run.toolResults` matching that URL, and meets `minQuoteChars`
+   whenever the scraped body itself is at least `minQuoteChars` long; `web_search` snippets and
+   title-only echoes never verify a quote.
 5. **Multi-instance isolation.** All state and listeners live inside the factory closure.
 
 ## Facts
@@ -46,7 +48,8 @@ None consumed or published.
 
 ## Tunable parameters
 
-| Parameter      | Default | Meaning                                                |
-| :------------- | :------ | :----------------------------------------------------- |
-| `maxRounds`    | `12`    | Default round limit for `'research'` profile runs.     |
-| `maxToolCalls` | `16`    | Default tool-call limit for `'research'` profile runs. |
+| Parameter       | Default | Meaning                                                |
+| :-------------- | :------ | :----------------------------------------------------- |
+| `maxRounds`     | `12`    | Default round limit for `'research'` profile runs.     |
+| `maxToolCalls`  | `16`    | Default tool-call limit for `'research'` profile runs. |
+| `minQuoteChars` | `12`    | Minimum normalized quote length for body verification. |

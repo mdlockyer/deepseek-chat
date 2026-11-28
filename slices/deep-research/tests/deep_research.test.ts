@@ -232,38 +232,57 @@ describe('deep-research: research profile validation & stateless quote verificat
       )
     }
 
-    // Markdown stripping & ordered ellipsis spans
+    // Markdown stripping (block + inline), ordered ellipsis spans, body-only scope, & minQuoteChars
     const mdUrl = 'https://md.example/guide'
     const mdEvidence: AgentToolResultEvidence[] = [
       {
         toolName: 'web_scrape',
         input: { url: mdUrl },
         status: 'ok',
-        content: `Title: Guide\nURL: ${mdUrl}\n\nSee **[API v2](https://md.example/v2)** for \`fast_mode\` latency. Later paragraph confirms 99.9% uptime.`,
-        payload: { kind: 'scrape', url: mdUrl, title: 'Guide' },
+        content: [
+          'Title: Official Developer Guide',
+          `URL: ${mdUrl}`,
+          '',
+          '## Overview',
+          '',
+          '> - See **[API v2](https://md.example/v2)** for `fast_mode` latency. Later paragraph confirms 99.9% uptime.',
+        ].join('\n'),
+        payload: { kind: 'scrape', url: mdUrl, title: 'Official Developer Guide' },
       },
     ]
     const mdChecked = await slice.researchProfile.complete(
       {
-        answer: 'Summary [1] [2] [3]',
+        answer: 'Summary [1] [2] [3] [4] [5]',
         sources: [
           {
             n: 1,
             url: mdUrl,
-            title: 'Guide',
+            title: 'Official Developer Guide',
             quote: 'See API v2 for fast_mode latency ... confirms 99.9% uptime.',
           },
           {
             n: 2,
             url: mdUrl,
-            title: 'Guide',
+            title: 'Official Developer Guide',
             quote: 'confirms 99.9% uptime ... See API v2',
           },
           {
             n: 3,
             url: mdUrl,
-            title: 'Guide',
-            quote: 'Guide',
+            title: 'Official Developer Guide',
+            quote: 'Official Developer Guide',
+          },
+          {
+            n: 4,
+            url: mdUrl,
+            title: 'Official Developer Guide',
+            quote: 'Overview See API v2 for fast_mode latency.',
+          },
+          {
+            n: 5,
+            url: mdUrl,
+            title: 'Official Developer Guide',
+            quote: 'uptime',
           },
         ],
       },
@@ -275,7 +294,21 @@ describe('deep-research: research profile validation & stateless quote verificat
       'markdown-stripped ordered span verifies'
     )
     assert.equal(mdChecked.sources[1]?.verification, 'unverified', 'out-of-order span rejected')
-    assert.equal(mdChecked.sources[2]?.verification, 'verified', 'title match verifies')
+    assert.equal(
+      mdChecked.sources[2]?.verification,
+      'unverified',
+      'title-only echo never verifies against body'
+    )
+    assert.equal(
+      mdChecked.sources[3]?.verification,
+      'verified',
+      'block-level heading, blockquote, and list markers strip cleanly across lines'
+    )
+    assert.equal(
+      mdChecked.sources[4]?.verification,
+      'unverified',
+      'trivial short substring below minQuoteChars is rejected'
+    )
     slice.dispose()
   })
 })

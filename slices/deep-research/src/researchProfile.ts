@@ -11,11 +11,13 @@ export const FINISH_RESEARCH_TOOL_NAME = 'finish_research'
 export type DeepResearchParams = {
   readonly maxRounds: number
   readonly maxToolCalls: number
+  readonly minQuoteChars: number
 }
 
 export const DEFAULT_DEEP_RESEARCH_PARAMS: DeepResearchParams = {
   maxRounds: 12,
   maxToolCalls: 16,
+  minQuoteChars: 12,
 }
 
 const FINISH_RESEARCH_TOOL: ToolDefinition = {
@@ -82,13 +84,25 @@ const trimString = (value: unknown): string => (typeof value === 'string' ? valu
 /** Normalizes any whitespace sequence to a single space and trims ends for deterministic quote checks. */
 export const normalizeWhitespace = (text: string): string => text.replace(/\s+/g, ' ').trim()
 
+const SCRAPE_HEADER_RE = /^(?:Title:[^\n]*\n)?URL:[^\n]*\n\n/
+
+/** Strips the synthetic `Title:` / `URL:` header added by `web_scrape` so only scraped body text verifies. */
+const extractScrapeBody = (content: string): string => {
+  const match = SCRAPE_HEADER_RE.exec(content)
+  return match ? content.slice(match[0].length) : content
+}
+
 /**
- * Strips inline Markdown syntax (images, links, code ticks, bold/italic wrappers) while keeping
- * visible prose and snake_case identifiers intact, so rendered-prose quotes still match Markdown.
+ * Strips block-level prefixes (blockquotes, headings, list markers) and inline Markdown syntax
+ * (images, links, code ticks, bold/italic wrappers) while keeping visible prose and snake_case
+ * identifiers intact, so rendered-prose quotes still match scraped Markdown.
  */
-const stripMarkdownInline = (text: string): string =>
+const stripMarkdownForQuoteMatch = (text: string): string =>
   normalizeWhitespace(
     text
+      .replace(/^\s*(?:>\s?)+/gm, '')
+      .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+      .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
       .replace(/!\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
       .replace(/\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, '$1')
       .replace(/`([^`]+)`/g, '$1')
@@ -160,9 +174,10 @@ const buildScrapedPageIndex = (
     if (urls.size === 0) {
       continue
     }
+    const bodyText = extractScrapeBody(result.content)
     const page: IndexedPage = {
-      raw: normalizeWhitespace(result.content),
-      plain: stripMarkdownInline(result.content),
+      raw: normalizeWhitespace(bodyText),
+      plain: stripMarkdownForQuoteMatch(bodyText),
     }
     for (const url of urls) {
       index.set(url, page)
@@ -231,6 +246,9 @@ export const createResearchProfile = (
   },
   complete: async (output, run) => {
     const pages = buildScrapedPageIndex(run.toolResults ?? [])
+    const minQuoteChars = Math.max(0, Math.trunc(params.minQuoteChars))
+    const meetsLength = (haystack: string, quote: string) =>
+      Boolean(quote) && (haystack.length < minQuoteChars || quote.length >= minQuoteChars)
     const record = isRecord(output) ? output : {}
     const answer =
       typeof record.answer === 'string' && record.answer.trim()
@@ -252,11 +270,13 @@ export const createResearchProfile = (
       const n = typeof item.n === 'number' && Number.isFinite(item.n) ? item.n : sources.length + 1
       const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : url
       const rawQuote = typeof item.quote === 'string' ? normalizeWhitespace(item.quote) : ''
-      const plainQuote = typeof item.quote === 'string' ? stripMarkdownInline(item.quote) : ''
+      const plainQuote =
+        typeof item.quote === 'string' ? stripMarkdownForQuoteMatch(item.quote) : ''
       const page = pages.get(url)
       const verified = Boolean(
         page &&
-        (matchesOrderedSpans(page.raw, rawQuote) || matchesOrderedSpans(page.plain, plainQuote))
+        ((meetsLength(page.raw, rawQuote) && matchesOrderedSpans(page.raw, rawQuote)) ||
+          (meetsLength(page.plain, plainQuote) && matchesOrderedSpans(page.plain, plainQuote)))
       )
       sources.push({
         n,
