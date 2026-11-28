@@ -1,17 +1,28 @@
-import type { ToolCapability } from '@deepseek-chat/lib-tools'
+import type {
+  ActivityStepEntry,
+  AgentProfileSpec,
+  CompactionLedgerSection,
+  ToolCapability,
+} from '@deepseek-chat/lib-tools'
 import type { SessionDeleted, SessionHistoryReplaced } from '@deepseek-chat/spine/facts/session'
-import { serializeSubagentForArchive, subagentsPresenter } from './presenter.js'
+import { createSubagentsPresenter, serializeSubagentForArchive } from './presenter.js'
 import {
   createReplySubagentRuntime,
   settleHydratedSubagentsState,
   type ReplySubagentRuntime,
 } from './runtime.js'
+import { createSubagentsSetting } from './SubagentsSetting.js'
 import {
   AUTO_WAIT_ID_PREFIX,
+  LEGACY_RESEARCH_TOOL_NAME,
   POST_TOOL_NAME,
+  STOP_SUBAGENT_TOOL_NAME,
+  SUBAGENT_TOOL_NAME,
   WAIT_TOOL_NAME,
   buildLeadSubagentInstructions,
   createLeadPostTool,
+  createStopSubagentTool,
+  createSubagentTool,
   createWaitTool,
 } from './tools.js'
 import {
@@ -23,8 +34,9 @@ import {
   type SubagentsToolHost,
 } from './types.js'
 
-export { POST_TOOL_NAME, WAIT_TOOL_NAME }
 export type { SubagentsParams, SubagentsSliceDeps, SubagentsToolHost }
+
+const SUBAGENTS_STORAGE_KEY = 'chat-demo:subagents'
 
 const waitWithSignal = (ms: number, signal: AbortSignal): Promise<void> =>
   new Promise((resolve, reject) => {
@@ -43,10 +55,81 @@ const waitWithSignal = (ms: number, signal: AbortSignal): Promise<void> =>
     signal.addEventListener('abort', onAbort, { once: true })
   })
 
+const buildSubagentsCompactionLedger = (
+  _entries: readonly ActivityStepEntry[],
+  capabilityStates: readonly unknown[]
+): CompactionLedgerSection | null => {
+  const MAX_LEDGER_RUNS = 16
+  const lines: string[] = []
+  const seenRunIds = new Set<string>()
+  for (const raw of capabilityStates) {
+    if (!isSubagentsReplyState(raw)) {
+      continue
+    }
+    for (const agent of raw.agents) {
+      if (seenRunIds.has(agent.runId) || agent.state.status === 'running') {
+        continue
+      }
+      seenRunIds.add(agent.runId)
+      const label = agent.title || agent.label || agent.profile
+      const note = agent.summary ? `: ${agent.summary}` : ''
+      if (agent.state.status === 'finished') {
+        lines.push(`- ${label} (done)${note}`)
+      } else if (agent.state.status === 'exhausted') {
+        lines.push(`- ${label} (limit reached: ${agent.state.limit})${note}`)
+      } else if (agent.state.status === 'stopped') {
+        lines.push(`- ${label} (stopped: ${agent.state.reason})${note}`)
+      } else if (agent.state.status === 'failed') {
+        const reason =
+          agent.state.error.message.split('\n')[0]?.trim().slice(0, 120) || agent.state.error.kind
+        lines.push(`- ${label} (failed: ${reason})`)
+      }
+    }
+  }
+  if (lines.length === 0) {
+    return null
+  }
+  const omitted = Math.max(0, lines.length - MAX_LEDGER_RUNS)
+  const shown = omitted > 0 ? lines.slice(omitted) : lines
+  return {
+    title: 'Subagents',
+    lines:
+      omitted > 0
+        ? [`(${omitted} earlier subagent ${omitted === 1 ? 'run' : 'runs'} omitted.)`, ...shown]
+        : shown,
+  }
+}
+
 export const createSubagentsSlice = (deps: SubagentsSliceDeps) => {
   const params: SubagentsParams = { ...DEFAULT_SUBAGENTS_PARAMS, ...deps.params }
   const newId = deps.newId ?? (() => crypto.randomUUID())
   const activeRuntimes = new Map<string, { sessionId: string; runtime: ReplySubagentRuntime }>()
+
+  let enabled = deps.store ? deps.store.get(SUBAGENTS_STORAGE_KEY) !== 'false' : true
+  const prefListeners = new Set<() => void>()
+  const isEnabled = () => enabled
+  const setEnabled = (next: boolean) => {
+    if (enabled === next) {
+      return
+    }
+    enabled = next
+    deps.store?.set(SUBAGENTS_STORAGE_KEY, String(next))
+    for (const listener of [...prefListeners]) {
+      listener()
+    }
+  }
+  const subscribe = (listener: () => void) => {
+    prefListeners.add(listener)
+    return () => {
+      prefListeners.delete(listener)
+    }
+  }
+
+  const SubagentsSetting = createSubagentsSetting({
+    get: isEnabled,
+    set: setEnabled,
+    subscribe,
+  })
 
   const runtimeKey = (sessionId: string, replyId: string) => `${sessionId}:${replyId}`
 
@@ -81,6 +164,15 @@ export const createSubagentsSlice = (deps: SubagentsSliceDeps) => {
     return runtime
   }
 
+  const cancelRun = (sessionId: string | null, runId: string) => {
+    for (const entry of activeRuntimes.values()) {
+      if (sessionId && entry.sessionId !== sessionId) {
+        continue
+      }
+      void entry.runtime.stopOne(runId, 'user')
+    }
+  }
+
   const stopSession = (sessionId: string) => {
     for (const [key, entry] of activeRuntimes) {
       if (entry.sessionId === sessionId) {
@@ -106,24 +198,72 @@ export const createSubagentsSlice = (deps: SubagentsSliceDeps) => {
     }),
   ]
 
-  const isSpawnTool = (name: string) => deps.toolHost.agentProfile(name) !== null
+  const isLegacySpawnTool = (name: string) => deps.toolHost.agentProfile(name) !== null
+  const isControlTool = (name: string) =>
+    name === WAIT_TOOL_NAME || name === POST_TOOL_NAME || name === STOP_SUBAGENT_TOOL_NAME
+  const presenter = createSubagentsPresenter({ cancelRun })
+
+  const activeProfilesFor = (
+    enabledCapabilities?: Readonly<Record<string, boolean>>
+  ): readonly AgentProfileSpec[] => {
+    if (!deps.toolHost.declareProfiles || !enabledCapabilities) {
+      return []
+    }
+    return deps.toolHost.declareProfiles({
+      questionText: '',
+      enabledCapabilities,
+    })
+  }
 
   const capability: ToolCapability = {
     id: 'subagents',
-    declareTools: ({ declaredToolsSoFar }) => {
-      const hasSubagent = declaredToolsSoFar.some((tool) => isSpawnTool(tool.name))
-      return hasSubagent ? [createWaitTool(params), createLeadPostTool(params)] : []
+    declareTools: ({ declaredToolsSoFar, declaredProfilesSoFar }) => {
+      const hasLegacySpawn = declaredToolsSoFar.some((tool) => isLegacySpawnTool(tool.name))
+      if (!enabled && !hasLegacySpawn) {
+        return []
+      }
+      const availableReadTools = declaredToolsSoFar
+        .filter(
+          (tool) =>
+            deps.toolHost.effectOf(tool.name) === 'read' &&
+            deps.toolHost.agentProfile(tool.name) === null &&
+            deps.toolHost.describe(tool.name, 'agent') !== null
+        )
+        .map((tool) => tool.name)
+      const profiles = declaredProfilesSoFar ?? []
+      return [
+        ...(enabled ? [createSubagentTool(profiles, availableReadTools)] : []),
+        createWaitTool(params),
+        createLeadPostTool(params),
+        createStopSubagentTool(),
+      ]
     },
-    instructions: (declaredNames, audience) => {
+    instructions: (declaredNames, audience, enabledCapabilities) => {
       if (audience !== 'reply') {
         return null
       }
-      return declaredNames.has(WAIT_TOOL_NAME) || declaredNames.has(POST_TOOL_NAME)
-        ? buildLeadSubagentInstructions()
-        : null
+      const includeGeneralTool = declaredNames.has(SUBAGENT_TOOL_NAME)
+      if (
+        !includeGeneralTool &&
+        !declaredNames.has(WAIT_TOOL_NAME) &&
+        !declaredNames.has(POST_TOOL_NAME)
+      ) {
+        return null
+      }
+      return buildLeadSubagentInstructions({
+        includeGeneralTool,
+        activeProfiles: includeGeneralTool ? activeProfilesFor(enabledCapabilities) : [],
+      })
     },
-    handles: (name) => name === WAIT_TOOL_NAME || name === POST_TOOL_NAME || isSpawnTool(name),
-    effectOf: (name) => (isSpawnTool(name) ? 'spawn' : 'session'),
+    handles: (name) =>
+      name === SUBAGENT_TOOL_NAME ||
+      name === LEGACY_RESEARCH_TOOL_NAME ||
+      isControlTool(name) ||
+      isLegacySpawnTool(name),
+    effectOf: (name) =>
+      name === SUBAGENT_TOOL_NAME || name === LEGACY_RESEARCH_TOOL_NAME || isLegacySpawnTool(name)
+        ? 'spawn'
+        : 'session',
     run: async (call, ctx) => {
       const runtime = getOrCreateRuntime(
         ctx.sessionId,
@@ -133,6 +273,9 @@ export const createSubagentsSlice = (deps: SubagentsSliceDeps) => {
       )
       if (call.name === POST_TOOL_NAME) {
         return runtime.postFromLead(call.input)
+      }
+      if (call.name === STOP_SUBAGENT_TOOL_NAME) {
+        return runtime.stopFromLead(call.input)
       }
       if (call.name === WAIT_TOOL_NAME) {
         return runtime.wait(
@@ -145,8 +288,9 @@ export const createSubagentsSlice = (deps: SubagentsSliceDeps) => {
       }
       return runtime.spawn(call, ctx)
     },
-    presenter: subagentsPresenter,
+    presenter,
     serializeForArchive: serializeSubagentForArchive,
+    buildCompactionLedger: buildSubagentsCompactionLedger,
     turnHooks: {
       onTurnEndWithoutToolCalls: ({ sessionId, replyId }) => {
         const entry = activeRuntimes.get(runtimeKey(sessionId, replyId))
@@ -179,8 +323,13 @@ export const createSubagentsSlice = (deps: SubagentsSliceDeps) => {
 
   return {
     capability,
+    SubagentsSetting,
+    isEnabled,
+    setEnabled,
+    subscribe,
     dispose: () => {
       stopAllSessions()
+      prefListeners.clear()
       for (const unsubscribe of unsubscribers) {
         unsubscribe()
       }

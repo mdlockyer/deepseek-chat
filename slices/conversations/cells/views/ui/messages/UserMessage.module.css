@@ -46,8 +46,76 @@
     color: var(--ui-text-primary);
     /* Tinted with the minimap's marker colour, so the coral marks on the map are these bubbles. */
     background-color: var(--ui-marker-subtle);
-    white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  .markdown {
+    font-size: var(--ui-font-size-lg);
+    line-height: var(--ui-leading-md);
+    color: var(--ui-text-primary);
+
+    :global(.ds-markdown-paragraph) {
+      margin: var(--ui-space-2) 0;
+    }
+
+    h1,
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      margin: var(--ui-space-3) 0 var(--ui-space-1-5);
+      font-weight: 600;
+    }
+
+    h1 {
+      font-size: var(--ui-font-size-xl);
+      line-height: var(--ui-leading-lg);
+    }
+
+    h2,
+    h3,
+    h4,
+    h5,
+    h6 {
+      font-size: var(--ui-font-size-lg);
+      line-height: var(--ui-leading-md);
+    }
+
+    ul,
+    ol {
+      margin: var(--ui-space-2) 0;
+      padding-left: var(--ui-space-5);
+    }
+
+    li:not(:first-child) {
+      margin-top: var(--ui-space-1);
+    }
+
+    li > :global(.ds-markdown-paragraph) {
+      margin: var(--ui-space-1) 0;
+    }
+
+    blockquote {
+      margin: var(--ui-space-2) 0;
+      padding-left: var(--ui-space-3);
+      border-left: 2px solid var(--ui-border-strong);
+      color: var(--ui-text-secondary);
+    }
+
+    code {
+      background-color: var(--ui-interactive-hover);
+    }
+
+    :global(.md-code-block) {
+      margin: var(--ui-space-2) 0;
+      background-color: var(--ui-surface-canvas);
+      border: 1px solid var(--ui-border-subtle);
+    }
+
+    hr {
+      margin: var(--ui-space-3) 0;
+    }
   }
 
   /* Arriving at this turn from the minimap, a shortcut or the Activity panel: a soft ring in the
@@ -107,21 +175,15 @@
     overflow: hidden;
   }
 
-  .textarea {
-    display: block;
-    width: 100%;
-    box-sizing: border-box;
-    min-height: var(--ui-control-xl);
-    max-height: 202px;
-    padding: var(--ui-space-2-5) var(--ui-space-4);
-    border: none;
-    outline: none;
-    resize: none;
-    font: inherit;
+  .editComposer {
     font-size: var(--ui-font-size-lg);
     line-height: var(--ui-leading-md);
-    color: var(--ui-text-primary);
-    background: transparent;
+  }
+
+  .editField {
+    --composer-max-height: 202px;
+    min-height: var(--ui-control-xl);
+    padding: var(--ui-space-2-5) var(--ui-space-4);
   }
 
   .editorActions {

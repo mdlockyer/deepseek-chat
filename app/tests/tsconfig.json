@@ -11,9 +11,6 @@
       "path": "../tsconfig.core.json"
     },
     {
-      "path": "../../tsconfig.node.json"
-    },
-    {
       "path": "../../test-support"
     },
     {
@@ -45,6 +42,9 @@
     },
     {
       "path": "../../slices/conversations"
+    },
+    {
+      "path": "../../slices/deep-research"
     },
     {
       "path": "../../slices/history-backup"

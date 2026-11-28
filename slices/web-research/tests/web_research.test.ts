@@ -56,11 +56,10 @@ describe('web-research: declaring tools', () => {
   const { web } = setup(() => json({}))
   const names = (tools: { name: string }[]) => tools.map((tool) => tool.name)
 
-  it('declares search, scrape, and research when search is enabled', () => {
+  it('declares search and scrape when search is enabled (no bundled subagent profile)', () => {
     assert.deepEqual(names(web.declareTools({ searchEnabled: true, questionText: 'hi' })), [
       'web_search',
       'web_scrape',
-      'research',
     ])
   })
 
@@ -183,8 +182,10 @@ describe('web-research: search', () => {
     assert.match(result.content, /^\[3\] https:\/\/new\.example\//m)
   })
 
-  it('clamps the requested limit to 1..10 and defaults it', async () => {
-    const { web, calls } = setup(() => json({ success: true, data: [] }))
+  it('clamps the requested limit to 1..10 and applies configured defaultSearchLimit', async () => {
+    const { web, calls } = setup(() => json({ success: true, data: [] }), {
+      params: { defaultSearchLimit: 6 },
+    })
 
     await web.run('web_search', { query: 'q', limit: 50 }, { signal: signal() })
     await web.run('web_search', { query: 'q', limit: 0 }, { signal: signal() })
@@ -192,7 +193,7 @@ describe('web-research: search', () => {
 
     assert.deepEqual(
       calls.map((call) => JSON.parse(String(call.init.body)).limit),
-      [10, 1, 8]
+      [10, 1, 6]
     )
   })
 
@@ -292,14 +293,20 @@ describe('web-research: failures', () => {
 
 describe('web-research: scrape', () => {
   it('validates URLs and truncates oversized markdown on scrape', async () => {
-    const { web, calls } = setup(() =>
-      json({
-        success: true,
-        data: {
-          markdown: 'x'.repeat(30_000),
-          metadata: { title: 'Long Page', sourceURL: 'https://example.com/long', statusCode: 200 },
-        },
-      })
+    const { web, calls } = setup(
+      () =>
+        json({
+          success: true,
+          data: {
+            markdown: 'x'.repeat(2_000),
+            metadata: {
+              title: 'Long Page',
+              sourceURL: 'https://example.com/long',
+              statusCode: 200,
+            },
+          },
+        }),
+      { params: { maxToolTextChars: 1_200 } }
     )
 
     const invalid = await web.run('web_scrape', { url: 'file:///etc/passwd' }, { signal: signal() })
@@ -313,7 +320,27 @@ describe('web-research: scrape', () => {
       { signal: signal() }
     )
     assert.deepEqual(scraped.scrapedPage, { url: 'https://example.com/long', title: 'Long Page' })
-    assert.match(scraped.content, /Truncated after 24,000 characters\]$/)
+    assert.match(scraped.content, /Truncated after 1,200 characters\]$/)
+  })
+
+  it('returns an explicit placeholder when a 200 scrape has empty markdown', async () => {
+    const { web } = setup(() =>
+      json({
+        success: true,
+        data: {
+          markdown: '   ',
+          metadata: { title: 'Blank', sourceURL: 'https://a.example/empty', statusCode: 200 },
+        },
+      })
+    )
+
+    const result = await web.run(
+      'web_scrape',
+      { url: 'https://a.example/empty' },
+      { signal: signal() }
+    )
+    assert.equal(result.status, 'ok')
+    assert.match(result.content, /No readable text content extracted/i)
   })
 
   it('cuts text at exactly maxToolTextChars', async () => {
@@ -620,10 +647,9 @@ describe('web-research: ToolCapability, toggle, citation renumbering, and archiv
 
     assert.equal(web.capability.effectOf('web_search'), 'read')
     assert.equal(web.capability.effectOf('web_scrape'), 'read')
-    assert.equal(web.capability.effectOf('research'), 'spawn')
-    assert.ok(web.capability.agentProfile?.('research'))
-    assert.equal(web.capability.describe?.('research', 'agent'), null)
-    assert.ok(web.capability.describe?.('research', 'reply'))
+    assert.ok(web.capability.describe?.('web_search', 'agent'))
+    assert.ok(web.capability.describe?.('web_scrape', 'agent'))
+    assert.equal(web.capability.describe?.('research', 'reply'), null)
 
     const ctx = {
       sessionId: 's1',
@@ -679,6 +705,66 @@ describe('web-research: ToolCapability, toggle, citation renumbering, and archiv
       { tool_use_id: 'c2', content: scrapeRes.content, status: 'ok', payload: scrapeRes.payload }
     )
     assert.equal(scrapeArchive?.[0]?.type, 'TOOL_OPEN')
+    web.dispose()
+  })
+
+  it('builds a deduplicated compaction ledger that clears recovered scrape failures and caps source count', () => {
+    const { web } = setup(() => json({}))
+    const buildLedger = web.capability.buildCompactionLedger
+    assert.ok(buildLedger)
+
+    assert.equal(buildLedger([], []), null)
+
+    const manyEntries = Array.from({ length: 27 }, (_, i) => ({
+      call: { id: `s-${i}`, name: 'web_scrape', input: { url: `https://example.com/p/${i}` } },
+      result: {
+        tool_use_id: `s-${i}`,
+        content: 'ok',
+        status: 'ok' as const,
+        sources: [
+          {
+            url: `https://example.com/p/${i}`,
+            title: `Page ${i}`,
+            snippet: '',
+            siteName: 'example.com',
+            publishedAt: null,
+          },
+        ],
+      },
+    }))
+
+    const ledger = buildLedger(
+      [
+        {
+          call: {
+            id: 'fail-recovered',
+            name: 'web_scrape',
+            input: { url: 'https://example.com/p/26' },
+          },
+          result: { tool_use_id: 'fail-recovered', content: 'HTTP 503', status: 'error' },
+        },
+        {
+          call: {
+            id: 'fail-perm',
+            name: 'web_scrape',
+            input: { url: 'https://example.com/broken' },
+          },
+          result: { tool_use_id: 'fail-perm', content: 'HTTP 404 Not Found', status: 'error' },
+        },
+        ...manyEntries,
+      ],
+      []
+    )
+    assert.ok(ledger)
+    assert.match(ledger.lines[0] ?? '', /2 earlier web sources omitted/)
+    assert.ok(ledger.lines.some((l) => l.includes('https://example.com/p/26')))
+    assert.ok(
+      !ledger.lines.some((l) => l.includes('Failed to read https://example.com/p/26')),
+      'recovered URL must not stay listed as a failed scrape'
+    )
+    assert.ok(
+      ledger.lines.some((l) => l.includes('Failed to read https://example.com/broken: HTTP 404'))
+    )
     web.dispose()
   })
 })

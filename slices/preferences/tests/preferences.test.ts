@@ -132,6 +132,12 @@ describe('preferences: location validity', () => {
 
   it('clears the saved location for null or an invalid value', () => {
     const { prefs, store } = slice(savedLocation({ region: 'JP' }))
+    prefs.setLocation(null)
+    assert.equal(prefs.getLocation(), null)
+    assert.equal(store.get(LOCATION), null)
+
+    prefs.setLocation({ region: 'JP' })
+    assert.deepEqual(prefs.getLocation(), { region: 'JP' })
     prefs.setLocation({ region: 'XX' })
     assert.equal(prefs.getLocation(), null)
     assert.equal(store.get(LOCATION), null)
@@ -142,9 +148,10 @@ describe('preferences: location label', () => {
   const labelOf = (location: unknown, locale: 'zh-CN' | 'en-US', browser = 'zh-CN') =>
     slice(savedLocation(location), browser).prefs.getLocationLabel(locale)
 
-  it('names the city, else the province, in Chinese for CN', () => {
+  it('names the city, else the province, else China in Chinese for CN', () => {
     assert.equal(labelOf({ region: 'CN', province: GUANGDONG, city: GUANGZHOU }, 'zh-CN'), '广州市')
     assert.equal(labelOf({ region: 'CN', province: GUANGDONG }, 'zh-CN'), '广东省')
+    assert.equal(labelOf({ region: 'CN' }, 'zh-CN', 'en-US'), '中国')
   })
 
   it('names the country in the locale otherwise', () => {
@@ -170,5 +177,20 @@ describe('preferences: storage unavailable', () => {
 
     assert.equal(prefs.getThemePreference(), 'light')
     assert.deepEqual(prefs.getLocation(), { region: 'JP' })
+  })
+
+  it('detaches subscribers on dispose()', () => {
+    const { prefs } = slice()
+    let calls = 0
+    prefs.subscribe(() => {
+      calls += 1
+    })
+    prefs.setThemePreference('dark')
+    assert.equal(calls, 1)
+
+    prefs.dispose()
+    prefs.setThemePreference('light')
+    prefs.setLocation({ region: 'JP' })
+    assert.equal(calls, 1, 'subscribers must not fire after dispose()')
   })
 })

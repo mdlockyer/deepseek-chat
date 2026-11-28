@@ -20,6 +20,7 @@ export type FileToolDefinition = {
 export const PRESENT_FILE_TOOL_NAME = 'present_file'
 export const EDIT_FILE_TOOL_NAME = 'edit_file'
 export const READ_FILE_TOOL_NAME = 'read_file'
+export const LIST_FILES_TOOL_NAME = 'list_files'
 
 const MAX_TEXT_FILE_BYTES = 10 * 1024 * 1024
 const MAX_READ_CHARS = 40_000
@@ -111,16 +112,58 @@ export const PREVIEW_TOOLS: FileToolDefinition[] = [
       },
     },
   },
+  {
+    name: LIST_FILES_TOOL_NAME,
+    description:
+      'List all workspace artifacts and user attachments available in this conversation with their paths, versions, MIME types, sizes, and whether they are readable as UTF-8 text.',
+    input_schema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+]
+
+export const AGENT_PREVIEW_TOOLS: FileToolDefinition[] = [
+  {
+    name: READ_FILE_TOOL_NAME,
+    description:
+      'Read the UTF-8 text content of a workspace artifact or text-based user attachment in this conversation (read-only, truncated after 40,000 characters).',
+    input_schema: {
+      type: 'object',
+      required: ['path'],
+      properties: {
+        path: {
+          type: 'string',
+          description: 'Path or filename of the file to read.',
+        },
+      },
+    },
+  },
+  {
+    name: LIST_FILES_TOOL_NAME,
+    description:
+      'List all workspace artifacts and user attachments in this conversation with their paths, versions, MIME types, sizes, and whether they can be read with read_file.',
+    input_schema: {
+      type: 'object',
+      properties: {},
+    },
+  },
 ]
 
 export const PREVIEW_TOOL_NAMES = new Set(PREVIEW_TOOLS.map((tool) => tool.name))
+export const AGENT_PREVIEW_TOOL_NAMES = new Set(AGENT_PREVIEW_TOOLS.map((tool) => tool.name))
 
 export const PREVIEW_TOOL_INSTRUCTIONS = [
-  'File Preview (`present_file`, `edit_file`, `read_file`):',
+  'File Preview (`present_file`, `edit_file`, `read_file`, `list_files`):',
   'Use `present_file` whenever you are creating a substantial, self-contained artifact meant to be viewed, rendered, copied, or saved, such as single-file HTML/CSS/JS pages or apps, SVGs, Markdown reports, Mermaid diagrams, CSV/JSON datasets, or standalone source files (~25+ lines). Keep short snippets, commands, and conversational explanations inline in Markdown. When writing a Markdown report, memo, or doc in `present_file`, write it so a cold reader can follow it on its own: clear actor-verb sentences, plain punctuation, no decorative emojis on headings, and every number, link, and caveat intact.',
   'Files you present are stored locally in the conversation and rendered directly inside the isolated File Preview pane. Because they live in the app’s local store rather than on a web server, they do not have `http://` or `file://` URLs, so review your HTML/SVG carefully before presenting it.',
-  'Plan the file briefly in your thinking, then write the full file once in `content` (never draft the whole file inside your thinking, and do not paste the full file back into your chat reply; just summarize what you built or changed). When updating a file in a later turn, use `edit_file` (or `read_file` first if you need exact lines) with the same `path` so versions increment cleanly (`v1 -> v2`) instead of creating duplicates; within the same reply, use `edit_file` only to fix a real error you found.',
+  'Plan the file briefly in your thinking, then write the full file once in `content` (never draft the whole file inside your thinking, and do not paste the full file back into your chat reply; just summarize what you built or changed). When updating a file in a later turn, use `edit_file` (or `read_file` / `list_files` first if you need exact paths or lines) with the same `path` so versions increment cleanly (`v1 -> v2`) instead of creating duplicates; within the same reply, use `edit_file` only to fix a real error you found.',
 ].join('\n')
+
+export const AGENT_PREVIEW_TOOL_INSTRUCTIONS = [
+  '**Workspace Files (`list_files`, `read_file`).**',
+  'You have read-only access to the conversation’s workspace artifacts and user attachments. Call `list_files` to discover available paths, versions, MIME types, and sizes, and call `read_file` to inspect UTF-8 text files (Markdown, code, CSV, JSON, HTML, plain text; truncated after 40,000 characters). Binary attachments such as PDFs or images cannot be opened with `read_file`. You cannot create or edit files; return exact filenames, section headings, or line excerpts in your result so the lead can make any edits.',
+].join('\n\n')
 
 const countOccurrences = (haystack: string, needle: string): number => {
   if (!needle) {
@@ -177,7 +220,7 @@ export type PreviewToolRunResult = {
     artifactKey: string
   }
   fileAction: {
-    tool: 'present_file' | 'edit_file' | 'read_file'
+    tool: 'present_file' | 'edit_file' | 'read_file' | 'list_files'
     path: string
     title?: string
     version?: number
@@ -215,9 +258,65 @@ export const runPreviewTool = async (
       ? 'edit_file'
       : toolName === READ_FILE_TOOL_NAME
         ? 'read_file'
-        : 'present_file'
+        : toolName === LIST_FILES_TOOL_NAME
+          ? 'list_files'
+          : 'present_file'
 
   try {
+    if (toolName === LIST_FILES_TOOL_NAME) {
+      const artifacts = collectWorkspaceArtifacts(context.records)
+      const uploadsSeen = new Set<string>()
+      const uploads = context.records.filter((record) => {
+        if (record.kind !== 'upload' || uploadsSeen.has(record.fileId)) {
+          return false
+        }
+        uploadsSeen.add(record.fileId)
+        return true
+      })
+      if (artifacts.length === 0 && uploads.length === 0) {
+        return {
+          status: 'ok',
+          text: 'No workspace artifacts or user attachments exist in this conversation yet.',
+          fileAction: { tool: 'list_files', path: '' },
+          durationMs: Date.now() - startedAt,
+        }
+      }
+      const lines: string[] = []
+      if (artifacts.length > 0) {
+        lines.push('Workspace artifacts:')
+        for (const item of artifacts) {
+          const latest = item.latest
+          const kind = classifyPreviewKind(latest.name, latest.mimeType)
+          const readable = isTextPreviewKind(kind) ? 'readable via read_file' : 'binary'
+          const titlePart = item.title ? `, title: "${item.title}"` : ''
+          lines.push(
+            `- ${item.path} (v${latest.version}, ${latest.mimeType}, ${formatSize(latest.size)}, ${readable}${titlePart})`
+          )
+        }
+      }
+      if (uploads.length > 0) {
+        if (lines.length > 0) {
+          lines.push('')
+        }
+        lines.push('User attachments:')
+        for (const upload of uploads) {
+          const kind = classifyPreviewKind(upload.name, upload.mimeType)
+          const readable = isTextPreviewKind(kind)
+            ? 'readable via read_file'
+            : 'binary/non-text (not readable via read_file)'
+          lines.push(
+            `- ${upload.name} (${upload.mimeType}, ${formatSize(upload.size)}, ${readable})`
+          )
+        }
+      }
+      return {
+        status: 'ok',
+        text: lines.join('\n'),
+        fileAction: { tool: 'list_files', path: '' },
+        durationMs: Date.now() - startedAt,
+      }
+    }
+
     if (!cleanPath) {
       throw new Error('path must be a non-empty relative file path (e.g. "report.md").')
     }

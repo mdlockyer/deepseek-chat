@@ -52,16 +52,18 @@ export const SwapLabel = ({
 
   return (
     <span ref={rootRef} className={styles.root}>
-      <span
-        key={swapKey}
-        className={clsx(className, outgoing && styles.incoming)}
-        onAnimationEnd={(event) => {
-          if (event.target === event.currentTarget) {
-            setOutgoing(null)
-          }
-        }}
-      >
-        {children}
+      <span className={styles.incomingSlot}>
+        <span
+          key={swapKey}
+          className={clsx(className, outgoing && styles.incoming)}
+          onAnimationEnd={(event) => {
+            if (event.target === event.currentTarget) {
+              setOutgoing(null)
+            }
+          }}
+        >
+          {children}
+        </span>
       </span>
       {outgoing ? (
         <span

@@ -24,7 +24,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tokensPath = path.join(root, 'spine/design/tokens.css')
 const highlightPath = path.join(root, 'libs/markdown/src/highlight.css')
 const appThemePath = path.join(root, 'app/theme.ts')
-const tokensTestPath = path.join(root, 'libs/ui/tests/tokens.test.ts')
 
 const errors = []
 const fail = (rule, message) => errors.push(`[${rule}] ${message}`)
@@ -252,6 +251,23 @@ const UI_CONTRAST_PAIRS = [
   ['--ui-marker-solid', '--ui-surface-canvas'],
 ]
 
+// D7: Explicit cascade layer order and color-scheme declarations for light-dark() resolution
+if (!/^@layer reset, tokens, base, components, slice;/m.test(tokensCss)) {
+  fail(
+    'D7',
+    'spine/design/tokens.css must declare "@layer reset, tokens, base, components, slice;" upfront'
+  )
+}
+if (!/:root\s*\{[^}]*color-scheme:\s*light;/.test(tokensCss)) {
+  fail('D7', 'spine/design/tokens.css :root block must declare "color-scheme: light;"')
+}
+if (!/:root\[data-theme='dark'\]\s*\{[^}]*color-scheme:\s*dark;/.test(tokensCss)) {
+  fail(
+    'D7',
+    'spine/design/tokens.css :root[data-theme=\'dark\'] block must declare "color-scheme: dark;"'
+  )
+}
+
 for (const [themeName, themeMap] of [
   ['light', lightVars],
   ['dark', darkVars],
@@ -293,6 +309,34 @@ for (const [themeName, themeMap] of [
       fail(
         'D7',
         `[${themeName}] UI contrast ${fgVar} (${fg}) on ${bgVar} (${bg}) = ${ratio.toFixed(2)}:1 (< 3.0:1)`
+      )
+    }
+  }
+
+  // Three-tier text contrast hierarchy: primary > secondary > muted on canvas, with >= 1.4:1 separation
+  const primary = resolveVar('--ui-text-primary', themeMap, lightVars, themeName)
+  const secondary = resolveVar('--ui-text-secondary', themeMap, lightVars, themeName)
+  const muted = resolveVar('--ui-text-muted', themeMap, lightVars, themeName)
+  const canvas = resolveVar('--ui-surface-canvas', themeMap, lightVars, themeName)
+  const primaryRgb = primary ? parseRgb(primary) : null
+  const secondaryRgb = secondary ? parseRgb(secondary) : null
+  const mutedRgb = muted ? parseRgb(muted) : null
+  const canvasRgb = canvas ? parseRgb(canvas) : null
+  if (primaryRgb && secondaryRgb && mutedRgb && canvasRgb) {
+    const primaryVsCanvas = contrastRatio(primaryRgb, canvasRgb)
+    const secondaryVsCanvas = contrastRatio(secondaryRgb, canvasRgb)
+    const mutedVsCanvas = contrastRatio(mutedRgb, canvasRgb)
+    if (!(primaryVsCanvas > secondaryVsCanvas && secondaryVsCanvas > mutedVsCanvas)) {
+      fail(
+        'D7',
+        `[${themeName}] text tiers must step down monotonically (${primaryVsCanvas.toFixed(2)} > ${secondaryVsCanvas.toFixed(2)} > ${mutedVsCanvas.toFixed(2)})`
+      )
+    }
+    const secondaryVsMuted = contrastRatio(secondaryRgb, mutedRgb)
+    if (secondaryVsMuted < 1.4) {
+      fail(
+        'D7',
+        `[${themeName}] secondary (${secondary}) vs muted (${muted}) separation = ${secondaryVsMuted.toFixed(2)}:1 (< 1.4:1)`
       )
     }
   }
@@ -410,9 +454,6 @@ const LIB_UI_SRC_DIR = path.join(root, 'libs/ui/src')
 const SPINE_DESIGN_DIR = path.join(root, 'spine/design')
 
 for (const file of codeFiles) {
-  if (file === tokensTestPath) {
-    continue
-  }
   const text = fs.readFileSync(file, 'utf8')
 
   // D1 (TSX inline colors in libs/ui/src)

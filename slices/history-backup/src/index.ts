@@ -6,12 +6,6 @@ import { checkArchiveFormat, importArchive } from './importArchive.js'
 import { historyBackupMessages } from './messages.js'
 import type { BackupSession, HistoryBackupDeps } from './types.js'
 
-export { BackupError } from './errors.js'
-export { readSessionFile } from './schema.js'
-export { toSessionFile } from './toArchive.js'
-export { toLocalSession } from './toLocal.js'
-export { ArchiveError, readArchive, readEntry } from './zipReader.js'
-export { writeArchive } from './zipWriter.js'
 export type { BackupSession, DataSettingsController, HistoryBackupDeps }
 
 const formatDate = (date: Date) =>

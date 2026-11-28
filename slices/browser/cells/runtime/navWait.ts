@@ -10,7 +10,34 @@ type NavWaitPhase =
   | { readonly kind: 'loading' }
   | { readonly kind: 'settled' }
 
-export const createNavWaitTracker = (getState: () => BrowserKernelState) => {
+export type BrowserWaitFn = (ms: number, signal: AbortSignal) => Promise<void>
+
+const armTimeout = (
+  wait: BrowserWaitFn | undefined,
+  ms: number,
+  onFire: () => void
+): (() => void) => {
+  if (!wait) {
+    const timer = setTimeout(onFire, ms)
+    return () => clearTimeout(timer)
+  }
+  const controller = new AbortController()
+  let cancelled = false
+  void wait(ms, controller.signal).then(
+    () => {
+      if (!cancelled) {
+        onFire()
+      }
+    },
+    () => {}
+  )
+  return () => {
+    cancelled = true
+    controller.abort()
+  }
+}
+
+export const createNavWaitTracker = (getState: () => BrowserKernelState, wait?: BrowserWaitFn) => {
   const loadWaiters = new Map<string, Set<() => void>>()
   const navCompletedSeq = new Map<string, number>()
   const navListeners = new Map<string, Set<() => void>>()
@@ -74,17 +101,17 @@ export const createNavWaitTracker = (getState: () => BrowserKernelState) => {
 
     return new Promise((resolve, reject) => {
       let phase: NavWaitPhase = { kind: 'watching' }
-      let startTimer: ReturnType<typeof setTimeout> | null = null
-      let loadTimer: ReturnType<typeof setTimeout> | null = null
+      let cancelStart: (() => void) | null = null
+      let cancelLoad: (() => void) | null = null
 
       const cleanup = () => {
-        if (startTimer !== null) {
-          clearTimeout(startTimer)
-          startTimer = null
+        if (cancelStart !== null) {
+          cancelStart()
+          cancelStart = null
         }
-        if (loadTimer !== null) {
-          clearTimeout(loadTimer)
-          loadTimer = null
+        if (cancelLoad !== null) {
+          cancelLoad()
+          cancelLoad = null
         }
         signal.removeEventListener('abort', onAbort)
         navListeners.get(watch.tabId)?.delete(checkState)
@@ -103,14 +130,14 @@ export const createNavWaitTracker = (getState: () => BrowserKernelState) => {
         if (phase.kind !== 'watching') {
           return
         }
-        if (startTimer !== null) {
-          clearTimeout(startTimer)
-          startTimer = null
+        if (cancelStart !== null) {
+          cancelStart()
+          cancelStart = null
         }
         phase = { kind: 'loading' }
-        loadTimer = setTimeout(() => {
+        cancelLoad = armTimeout(wait, loadTimeoutMs, () => {
           finish(true)
-        }, loadTimeoutMs)
+        })
       }
 
       const checkState = () => {
@@ -155,12 +182,9 @@ export const createNavWaitTracker = (getState: () => BrowserKernelState) => {
 
       checkState()
       if (phase.kind === 'watching') {
-        startTimer = setTimeout(
-          () => {
-            finish(false)
-          },
-          expectsNavigation ? startWindowMs : settleMs
-        )
+        cancelStart = armTimeout(wait, expectsNavigation ? startWindowMs : settleMs, () => {
+          finish(false)
+        })
       }
     })
   }
@@ -181,7 +205,7 @@ export const createNavWaitTracker = (getState: () => BrowserKernelState) => {
     return new Promise((resolve, reject) => {
       let settled = false
       const cleanup = () => {
-        clearTimeout(timer)
+        cancelTimer()
         signal.removeEventListener('abort', onAbort)
         loadWaiters.get(tabId)?.delete(onDone)
       }
@@ -201,10 +225,10 @@ export const createNavWaitTracker = (getState: () => BrowserKernelState) => {
         cleanup()
         reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
       }
-      const timer = setTimeout(() => {
+      const cancelTimer = armTimeout(wait, timeoutMs, () => {
         // Timed out waiting for full network load; resolve so snapshot can inspect partially rendered SPAs
         onDone()
-      }, timeoutMs)
+      })
       let setForTab = loadWaiters.get(tabId)
       if (!setForTab) {
         setForTab = new Set()

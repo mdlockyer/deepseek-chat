@@ -1,14 +1,40 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import type { Session } from '@deepseek-chat/slice-conversations'
 import { memoryStore } from '@deepseek-chat/test-support'
-import { INITIAL_SIDER_LAYOUT, stepSiderLayout } from '../layout.js'
+import {
+  DEFAULT_SIDER_WIDTH,
+  INITIAL_SIDER_LAYOUT,
+  MAX_SIDER_WIDTH,
+  MIN_SIDER_WIDTH,
+  clampSiderResizeWidth,
+  clampStoredSiderWidth,
+  stepSiderLayout,
+} from '../layout.js'
 import { createTestRuntime as createAppRuntime, memorySessionStore } from './testRuntime.js'
 
-Object.assign(globalThis, {
-  document: { visibilityState: 'hidden' },
-  requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
-  cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+const savedGlobals = new Map<string, PropertyDescriptor | undefined>()
+
+before(() => {
+  for (const [key, value] of Object.entries({
+    document: { visibilityState: 'hidden' },
+    requestAnimationFrame: (cb: () => void) => setTimeout(cb, 0),
+    cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+  })) {
+    savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key))
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+  }
+})
+
+after(() => {
+  for (const [key, desc] of savedGlobals) {
+    if (desc) {
+      Object.defineProperty(globalThis, key, desc)
+    } else {
+      Reflect.deleteProperty(globalThis, key)
+    }
+  }
+  savedGlobals.clear()
 })
 
 const usage = {
@@ -278,6 +304,49 @@ describe('AppRuntime sidebar lifecycle & startup hydration', () => {
     assert.deepEqual(runtimeB.layout.getState(), { mode: 'absent' })
 
     await runtimeA.slices.conversations.commands.whenIdle()
+    runtimeA.dispose()
+    runtimeB.dispose()
+  })
+
+  it('clamps, persists, and isolates desktop sidebar width across runtime instances', () => {
+    assert.equal(clampStoredSiderWidth(Number.NaN), DEFAULT_SIDER_WIDTH)
+    assert.equal(clampStoredSiderWidth(50), MIN_SIDER_WIDTH)
+    assert.equal(clampStoredSiderWidth(900), MAX_SIDER_WIDTH)
+    assert.equal(clampStoredSiderWidth(312.6), 313)
+
+    // Viewport and open right-panel clamping keep at least 360px for chat, floored at MIN_SIDER_WIDTH.
+    assert.equal(clampSiderResizeWidth(500, 1440, 0), MAX_SIDER_WIDTH)
+    assert.equal(clampSiderResizeWidth(500, 800, 0), 360)
+    assert.equal(clampSiderResizeWidth(400, 1100, 540), MIN_SIDER_WIDTH)
+    assert.equal(clampSiderResizeWidth(340, 1280, 540), 340)
+
+    const storeA = memoryStore({ 'chat-demo:sider-width': '340' })
+    const storeB = memoryStore({ 'chat-demo:sider-width': 'not-a-number' })
+    const runtimeA = createAppRuntime({
+      store: storeA,
+      fetch: makeInstantReplyFetch(),
+      autoTitle: false,
+    })
+    const runtimeB = createAppRuntime({
+      store: storeB,
+      fetch: makeInstantReplyFetch(),
+      autoTitle: false,
+    })
+
+    assert.equal(runtimeA.layout.getSiderWidth(), 340)
+    assert.equal(runtimeB.layout.getSiderWidth(), DEFAULT_SIDER_WIDTH)
+
+    runtimeA.layout.setSiderWidth(999)
+    assert.equal(runtimeA.layout.getSiderWidth(), MAX_SIDER_WIDTH)
+    assert.equal(storeA.get('chat-demo:sider-width'), String(MAX_SIDER_WIDTH))
+    assert.equal(runtimeB.layout.getSiderWidth(), DEFAULT_SIDER_WIDTH)
+
+    runtimeA.layout.setSiderResizing(true)
+    assert.equal(runtimeA.layout.useStore.getState().resizing, true)
+    assert.equal(runtimeB.layout.useStore.getState().resizing, false)
+    runtimeA.layout.setSiderResizing(false)
+    assert.equal(runtimeA.layout.useStore.getState().resizing, false)
+
     runtimeA.dispose()
     runtimeB.dispose()
   })

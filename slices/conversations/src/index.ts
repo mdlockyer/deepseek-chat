@@ -6,12 +6,10 @@
  * summaries, and lifecycle hooks flow through the open `ToolRegistry` contract.
  */
 import type { ReactNode } from 'react'
-import {
-  buildActivityTimeline,
-  extractTurnSources,
-  type ActivitySelection,
-  type ActivityTarget,
-  type TurnSnapshot,
+import type {
+  ActivitySelection,
+  ActivityTarget,
+  TurnSnapshot,
 } from '../cells/activity-inspector/index.js'
 import {
   ChatMain,
@@ -27,13 +25,7 @@ import { isHistoryReady, replyingSessionIds } from '../kernel/index.js'
 import { createConversationsRuntime, type ConversationsDeps } from './runtime.js'
 
 export type { ConversationsDeps, ConversationsParams } from './runtime.js'
-export {
-  buildActivityTimeline,
-  extractTurnSources,
-  type ActivitySelection,
-  type ActivityTarget,
-  type TurnSnapshot,
-}
+export type { ActivitySelection, ActivityTarget, TurnSnapshot }
 export { createIndexedDbSessionStore, type SessionStore } from '../cells/storage/index.js'
 export type { ReadingCause, RevealRequest } from '../kernel/index.js'
 export type { StreamTrace } from '../cells/turn-loop/index.js'
@@ -167,42 +159,3 @@ export const createConversationsSlice = (deps: ConversationsDeps) => {
 }
 
 export type ConversationsSlice = ReturnType<typeof createConversationsSlice>
-
-// ---------- Pure model functions (documented contract & boundary tests' surface) ----------
-
-export {
-  appendBranch,
-  getVisibleMessages,
-  normalizeSession,
-  selectVersion,
-} from '../kernel/index.js'
-export {
-  CONTINUE_PROMPT,
-  applyEvent,
-  canContinueReply,
-  findActiveCheckpoint,
-  pickImageResults,
-  settleReply,
-  toRequestMessages,
-} from '../kernel/index.js'
-export { computeCompactionPolicy, selectCompactionTrigger } from '../kernel/index.js'
-export {
-  CHECKPOINT_ACK,
-  buildCompactionLedgerText,
-  buildVerbatimSection,
-  estimateSessionContext,
-  estimateTextTokens,
-  validateCompactionSummary,
-} from '../cells/compaction/index.js'
-export { formatLegacyLatestReminder } from '../kernel/index.js'
-export {
-  buildInlineTrace,
-  buildReplyView,
-  buildTurnWorkStrip,
-  getAreaTitle,
-  getFrontStageNotes,
-  holdsNarration,
-  needsWorkingIndicator,
-  selectInlineTracePreview,
-  type InlineTraceItem,
-} from '../cells/views/index.js'

@@ -9,28 +9,53 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const trimString = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
 
-const formatPostLine = (post: BoardPost): string => {
+const formatAuthor = (
+  author: BoardPost['author'],
+  labelOf?: (runId: string) => string | undefined
+): string => {
+  if (author.kind === 'lead') {
+    return 'lead'
+  }
+  const title = labelOf?.(author.runId)
+  return title ? `${title} (${author.runId})` : author.runId
+}
+
+const formatPostLine = (
+  post: BoardPost,
+  labelOf?: (runId: string) => string | undefined
+): string => {
   switch (post.kind) {
     case 'finding': {
-      const from = post.author.kind === 'agent' ? post.author.runId : 'lead'
-      return `- [untrusted finding from ${from}] ${post.text} (source: ${post.url})`
+      const from = formatAuthor(post.author, labelOf)
+      const ref = post.source || post.url
+      return ref
+        ? `- [untrusted finding from ${from}] ${post.text} (source: ${ref})`
+        : `- [untrusted finding from ${from}] ${post.text}`
     }
     case 'question': {
-      const from = post.author.kind === 'agent' ? post.author.runId : 'lead'
+      const from = formatAuthor(post.author, labelOf)
       return `- [untrusted question from ${from}] ${post.question} (assuming meanwhile: ${post.assumption})`
     }
     case 'direction': {
-      const target = post.to.kind === 'all' ? 'all' : post.to.runId
+      const target =
+        post.to.kind === 'all'
+          ? 'all'
+          : labelOf?.(post.to.runId)
+            ? `${labelOf(post.to.runId)} (${post.to.runId})`
+            : post.to.runId
       return `- [direction from lead to ${target}] ${post.text}`
     }
   }
 }
 
-export const formatBoardDigest = (posts: readonly BoardPost[]): string | null => {
+export const formatBoardDigest = (
+  posts: readonly BoardPost[],
+  labelOf?: (runId: string) => string | undefined
+): string | null => {
   if (posts.length === 0) {
     return null
   }
-  return `${BOARD_HEADING}\n${posts.map(formatPostLine).join('\n')}`
+  return `${BOARD_HEADING}\n${posts.map((post) => formatPostLine(post, labelOf)).join('\n')}`
 }
 
 export type MessageBoard = {
@@ -77,9 +102,9 @@ export const createMessageBoard = (
     const kind = input.kind
     if (kind === 'finding') {
       const text = trimString(input.text)
-      const url = trimString(input.url)
-      if (!text || !url) {
-        return { ok: false, error: 'Invalid finding: both "text" and "url" are required.' }
+      const source = trimString(input.source) || trimString(input.url)
+      if (!text) {
+        return { ok: false, error: 'Invalid finding: "text" is required.' }
       }
       if (text.length > params.maxPostChars) {
         return {
@@ -92,7 +117,7 @@ export const createMessageBoard = (
         id: newId(),
         author: { kind: 'agent', runId },
         text,
-        url,
+        ...(source ? { source, url: source } : {}),
       }
       posts.push(post)
       childPostCounts.set(runId, count + 1)

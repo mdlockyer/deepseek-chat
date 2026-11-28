@@ -6,7 +6,6 @@
     align-items: center;
     box-sizing: border-box;
     height: var(--ui-control-lg);
-    padding-right: var(--ui-space-1-5);
     border-radius: var(--ui-radius-md);
     font: var(--ui-type-label);
     color: var(--ui-text-primary);
@@ -19,11 +18,19 @@
     &.active {
       background-color: var(--ui-surface-raised-2);
       color: var(--ui-accent-text);
+
+      .row {
+        padding-right: calc(var(--ui-control-xs) + var(--ui-space-3));
+      }
     }
 
     @media (hover: hover) {
       &:hover,
       &.active {
+        .row {
+          padding-right: calc(var(--ui-control-xs) + var(--ui-space-3));
+        }
+
         .action {
           opacity: 1;
           visibility: visible;
@@ -38,6 +45,10 @@
 
     /* 键盘进入这一行时也显示菜单按钮 */
     &:focus-within {
+      .row {
+        padding-right: calc(var(--ui-control-xs) + var(--ui-space-3));
+      }
+
       .action {
         opacity: 1;
         visibility: visible;
@@ -57,7 +68,7 @@
     flex: 1;
     min-width: 0;
     height: 100%;
-    padding: var(--ui-space-2) var(--ui-space-1) var(--ui-space-2) var(--ui-space-2-5);
+    padding: var(--ui-space-2) var(--ui-space-2-5);
     border: 0;
     border-radius: var(--ui-radius-md);
     background: none;
@@ -101,11 +112,12 @@
     transition: opacity var(--ui-duration-normal) var(--ui-ease-standard);
   }
 
-  /* 常驻占位、淡入淡出：悬停时标题宽度不跳 */
   .action {
+    position: absolute;
+    top: 50%;
+    right: var(--ui-space-1-5);
+    transform: translateY(-50%);
     display: flex;
-    flex-shrink: 0;
-    margin-left: var(--ui-space-1);
     opacity: 0;
     visibility: hidden;
     transition:
@@ -128,6 +140,10 @@
   }
 
   @media (hover: none) {
+    .row {
+      padding-right: calc(var(--ui-control-xs) + var(--ui-space-3));
+    }
+
     .action {
       opacity: 1;
       visibility: visible;
@@ -158,7 +174,8 @@
     }
 
     .row {
-      padding: var(--ui-space-3) var(--ui-space-1) var(--ui-space-3) var(--ui-space-3);
+      padding: var(--ui-space-3) calc(var(--ui-control-xl) + var(--ui-space-3)) var(--ui-space-3)
+        var(--ui-space-3);
     }
 
     .title {

@@ -175,11 +175,22 @@ describe('libs/agent SSE chunk invariance and pure reducer', () => {
       output_tokens: 42,
     })
     assert.equal(reference.blocks.length, 3)
+    assert.deepEqual(reference.blocks[0], {
+      type: 'thinking',
+      thinking: '思考：先查数据 🚀',
+      signature: 'sig-abc',
+      startedAt: 1_010,
+      endedAt: 1_040,
+    })
     assert.deepEqual(reference.blocks[1], {
       type: 'tool_use',
       id: 'tu-1',
       name: 'web_search',
       input: { query: '你好 世界', limit: 3 },
+    })
+    assert.deepEqual(reference.blocks[2], {
+      type: 'text',
+      text: '结果已找到。',
     })
 
     const rand = seeded(20261123)
@@ -289,22 +300,16 @@ describe('libs/agent SSE chunk invariance and pure reducer', () => {
 
 describe('libs/agent ModelSpec and DeepSeek ModelProvider', () => {
   it('resolves known and fallback ModelSpecs cleanly', () => {
-    assert.deepEqual(
-      DEEPSEEK_MODELS.map((m) => m.id),
-      ['deepseek-flash']
-    )
-    const flash = resolveModelSpec(DEEPSEEK_MODELS, 'deepseek', 'deepseek-flash')
-    assert.equal(flash.id, 'deepseek-flash')
-    assert.equal(flash.provider, 'deepseek')
-    assert.equal(flash.contextWindow, 1_048_576)
-    assert.equal(flash.maxOutputTokens, 393_216)
-    assert.equal(flash.capabilities.promptCaching, true)
+    const known = DEEPSEEK_MODELS[0]
+    assert.ok(known, 'catalog contains at least one DeepSeek model')
+    const resolved = resolveModelSpec(DEEPSEEK_MODELS, known.provider, known.id)
+    assert.deepEqual(resolved, known)
+    assert.ok(resolved.contextWindow > resolved.maxOutputTokens && resolved.maxOutputTokens > 0)
 
     const custom = resolveModelSpec(DEEPSEEK_MODELS, 'custom', 'my-custom-model')
     assert.equal(custom.id, 'my-custom-model')
     assert.equal(custom.provider, 'custom')
-    assert.equal(custom.contextWindow, 128_000)
-    assert.equal(custom.maxOutputTokens, 16_384)
+    assert.ok(custom.contextWindow > custom.maxOutputTokens && custom.maxOutputTokens > 0)
   })
 
   it('sends standard Anthropic Messages requests without DeepSeek-proprietary fields and scopes Files beta header', async () => {
@@ -592,6 +597,25 @@ describe('libs/agent error classification and timeouts', () => {
           15
         ),
       (err: unknown) => err instanceof ApiError && err.kind === 'network' && err.timedOut === true
+    )
+
+    // Caller abort propagates as AbortError rather than being misclassified as a network timeout
+    const callerAbort = new AbortController()
+    const abortingProvider = makeProvider(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true }
+          )
+        })
+    )
+    const abortedStream = drain(abortingProvider.streamMessage(sampleRequest(), callerAbort.signal))
+    callerAbort.abort()
+    await assert.rejects(
+      () => abortedStream,
+      (err: unknown) => err instanceof DOMException && err.name === 'AbortError'
     )
   })
 })

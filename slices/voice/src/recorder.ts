@@ -4,7 +4,7 @@
  * AudioContext 以 16kHz 创建，浏览器负责重采样；ScriptProcessorNode 采集 PCM 样本。
  * 录音处理在页面内完成。
  */
-import type { AudioContextLike, VoiceAudio } from './audio.js'
+import type { SpectrumAnalyser, VoiceAudio } from './audio.js'
 
 export const SAMPLE_RATE = 16000
 /** ASR 单次时长上限 120 秒 */
@@ -18,7 +18,7 @@ export type Recording = {
   /** 放弃录音，释放麦克风 */
   cancel: () => void
   /** 频谱分析节点，只读；采样率与录音一致 */
-  analyser: AnalyserNode
+  analyser: SpectrumAnalyser
 }
 
 /** 开始录音；到达时长上限时调用 onLimit，由调用方决定何时 stop */
@@ -26,77 +26,29 @@ export const startRecording = async (
   audio: VoiceAudio,
   onLimit: () => void
 ): Promise<Recording> => {
-  const stream = await audio.getMicrophone()
-  let context: AudioContextLike | undefined
-  let source: MediaStreamAudioSourceNode | undefined
-  let processor: ScriptProcessorNode | undefined
-  let analyser: AnalyserNode | undefined
-  let released = false
+  const chunks: Float32Array[] = []
+  let length = 0
+  let limited = false
 
-  const release = () => {
-    if (released) {
+  const capture = await audio.captureMicrophone(SAMPLE_RATE, BUFFER_SIZE, (frame) => {
+    if (limited) {
       return
     }
-    released = true
-    if (processor) {
-      processor.onaudioprocess = null
+    chunks.push(new Float32Array(frame))
+    length += frame.length
+    if (length >= MAX_SECONDS * SAMPLE_RATE) {
+      limited = true
+      onLimit()
     }
-    // 初始化可能只完成了一部分；单个节点断开失败也不能阻止麦克风释放。
-    for (const node of [processor, analyser, source]) {
-      try {
-        node?.disconnect()
-      } catch {
-        // 继续释放其余资源。
-      }
-    }
-    for (const track of stream.getTracks()) {
-      track.stop()
-    }
-    void context?.close().catch(() => {})
-  }
+  })
 
-  try {
-    context = audio.createContext(SAMPLE_RATE)
-    source = context.createMediaStreamSource(stream)
-    processor = context.createScriptProcessor(BUFFER_SIZE, 1, 1)
-    // 频谱分析用：串在录音链路中间（原样透传），WebKit 不会处理未连到输出的分析节点
-    analyser = context.createAnalyser()
-    analyser.fftSize = 512
-    analyser.smoothingTimeConstant = 0.2
-    const chunks: Float32Array[] = []
-    let length = 0
-    let limited = false
-    processor.onaudioprocess = (event) => {
-      if (limited) {
-        return
-      }
-      chunks.push(new Float32Array(event.inputBuffer.getChannelData(0)))
-      length += BUFFER_SIZE
-      if (length >= MAX_SECONDS * SAMPLE_RATE) {
-        limited = true
-        onLimit()
-      }
-    }
-    source.connect(analyser)
-    analyser.connect(processor)
-    // ScriptProcessorNode 只有连到输出才会持续回调；输出缓冲保持静音
-    processor.connect(context.destination)
-    // 在 await getUserMedia 之后创建，iOS 上可能处于 suspended
-    if (context.state === 'suspended') {
-      void context.resume().catch(() => {})
-    }
-
-    return {
-      stop: async () => {
-        release()
-        return length === 0 ? null : encodeWav(chunks, length)
-      },
-      cancel: release,
-      analyser,
-    }
-  } catch (error) {
-    release()
-    throw error
+  return {
+    stop: async () => {
+      capture.stop()
+      return length === 0 ? null : encodeWav(chunks, length)
+    },
+    cancel: capture.stop,
+    analyser: capture.analyser,
   }
 }
 

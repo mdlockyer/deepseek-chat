@@ -4,13 +4,14 @@ import type { SiderMode } from '@deepseek-chat/slice-conversations'
 import { PANEL_DURATION_MS } from '@deepseek-chat/spine/design'
 import { useLocale } from '@deepseek-chat/spine/i18n'
 import clsx from 'clsx'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { AppErrorBoundary } from './AppErrorBoundary.js'
 import styles from './App.module.css'
 import { useTranslate } from './i18n/index.js'
 import { RightPanel } from './rightPanel/RightPanel.js'
 import { useAppRuntime } from './RuntimeContext.js'
 import { SettingsDialog } from './settings/SettingsDialog.js'
+import { SiderResizer } from './sider/SiderResizer.js'
 import { useRuntimeTheme } from './theme.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
 
@@ -29,6 +30,11 @@ export const App = ({ embedded = false }: { embedded?: boolean }) => {
   const locale = useLocale()
   const t = useTranslate()
   const siderLayoutMode = runtime.layout.useStore((state) => state.mode)
+  const storedSiderWidth = runtime.layout.useStore((state) => state.width)
+  const siderResizing = runtime.layout.useStore((state) => state.resizing)
+  const [resizingSiderWidth, setResizingSiderWidth] = useState<number | null>(null)
+  const activeSiderWidth = resizingSiderWidth ?? storedSiderWidth
+  const isSiderResizing = siderResizing || resizingSiderWidth !== null
   const siderMode: SiderMode = isMobile ? 'absent' : siderLayoutMode
   // The toolbar fades out when the last chat is deleted; it keeps showing the mode it had.
   const lastToolbarModeRef = useRef<'collapsed' | 'expanded'>('collapsed')
@@ -92,16 +98,31 @@ export const App = ({ embedded = false }: { embedded?: boolean }) => {
             styles.frame,
             runtime.platform === 'desktop' && !embedded && styles.desktop
           )}
+          style={
+            {
+              '--sider-width': embedded
+                ? `${activeSiderWidth}px`
+                : `min(${activeSiderWidth}px, calc(100vw - 360px))`,
+            } as CSSProperties
+          }
         >
           {isMobile ? (
             <MobileSider />
           ) : (
             <>
-              <Sider collapsed={siderMode !== 'expanded'} />
+              <Sider collapsed={siderMode !== 'expanded'} resizing={isSiderResizing} />
+              {siderMode === 'expanded' ? (
+                <SiderResizer
+                  width={activeSiderWidth}
+                  embedded={embedded}
+                  onResizingWidthChange={setResizingSiderWidth}
+                />
+              ) : null}
               {showToolbar ? (
                 <SiderToolbar
                   siderMode={lastToolbarModeRef.current}
                   exiting={toolbarExiting}
+                  resizing={isSiderResizing}
                   onSetCollapsed={runtime.layout.setSiderCollapsed}
                 />
               ) : null}

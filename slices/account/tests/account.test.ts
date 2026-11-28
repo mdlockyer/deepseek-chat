@@ -235,6 +235,26 @@ describe('account: key verification', () => {
     assert.deepEqual(await offline.account.verifyKey('k'), { kind: 'unreachable' })
     assert.deepEqual(await hanging.verifyKey('k'), { kind: 'unreachable' })
   })
+
+  it('propagates caller abort from verifyKey instead of classifying it as unreachable', async () => {
+    const controller = new AbortController()
+    const account = createAccountSlice(
+      deps({
+        fetch: (_url, init) =>
+          new Promise((_resolve, reject) =>
+            init.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            )
+          ),
+      })
+    )
+    const pending = account.verifyKey('k', controller.signal)
+    controller.abort()
+    await assert.rejects(
+      () => pending,
+      (err: unknown) => err instanceof DOMException && err.name === 'AbortError'
+    )
+  })
 })
 
 describe('account: desktop migration never overwrites a newer or unreadable key', () => {
@@ -319,6 +339,38 @@ it('account: a save that fails during migration loses no key', async () => {
   await assert.rejects(() => account.setApiKey('sk-typed'), /keychain locked/)
   release()
   await hydrating
-  // The legacy key is still somewhere the next launch can find it.
-  assert.ok(value === 'sk-legacy' || store.get(KEY) === 'sk-legacy')
+
+  // Because a save was attempted during hydration, legacy migration is skipped and the legacy key
+  // stays in web storage so the next launch recovers and migrates it cleanly.
+  assert.equal(value, null)
+  assert.equal(store.get(KEY), 'sk-legacy')
+  const nextLaunch = createAccountSlice(
+    deps({
+      store,
+      secret: {
+        load: async () => value,
+        save: async (next) => {
+          value = next
+        },
+      },
+    })
+  )
+  await nextLaunch.hydrate()
+  assert.equal(nextLaunch.getApiKey(), 'sk-legacy')
+  assert.equal(value, 'sk-legacy')
+  assert.equal(store.get(KEY), null)
+})
+
+it('account: dispose detaches all subscribers', async () => {
+  const account = createAccountSlice(deps())
+  let notifications = 0
+  account.subscribe(() => {
+    notifications += 1
+  })
+  await account.setApiKey('sk-1')
+  assert.equal(notifications, 1)
+
+  account.dispose()
+  await account.setApiKey('sk-2')
+  assert.equal(notifications, 1, 'subscribers must not fire after dispose()')
 })

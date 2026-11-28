@@ -67,7 +67,7 @@ export const ChatStage = ({
   siderMode: SiderMode
 }) => {
   const t = useTranslate()
-  const { deps, stopReply } = useConversations()
+  const { deps, stopReply, pickWelcomeGreeting } = useConversations()
   const { composerDock: ComposerDock, useHasComposerDock = useNoDock } = deps.ui
   const sessionId = session?.id ?? null
   const hasDock = useHasComposerDock(sessionId ?? '') && sessionId !== null
@@ -83,6 +83,7 @@ export const ChatStage = ({
   const [transition, setTransition] = useState<{ kind: StageTransition; id: number } | null>(null)
   // The first screen after startup fades in on its own; transitions take over after that.
   const [intro, setIntro] = useState(true)
+  const [greetingKey, setGreetingKey] = useState(() => pickWelcomeGreeting())
 
   // Derive the transition from the previous render. The outgoing DOM is still on screen here,
   // so this is the one moment its copies and the composer's position can be read.
@@ -103,6 +104,9 @@ export const ChatStage = ({
     setTransition({ kind, id: (transition?.id ?? 0) + 1 })
     if (!launched) {
       setComposerKey(sessionId === null ? 'new' : `s:${sessionId}`)
+    }
+    if (sessionId === null) {
+      setGreetingKey(pickWelcomeGreeting())
     }
   }
 
@@ -217,7 +221,7 @@ export const ChatStage = ({
           siderMode={siderMode}
         />
       ) : (
-        <WelcomeAbove key="above" siderMode={siderMode} />
+        <WelcomeAbove key="above" siderMode={siderMode} greetingKey={greetingKey} />
       )}
       <div key="composer" ref={slotRef} className={styles.composerSlot} data-stage-exit="composer">
         {hasDock && ComposerDock && sessionId !== null ? (

@@ -8,6 +8,7 @@ import type {
   LinkedMessage,
   ReadingPositions,
   UploadsPort,
+  WelcomeGreetingKey,
 } from '../../kernel/index.js'
 import type { ConversationsViewDeps } from './views.js'
 
@@ -66,6 +67,7 @@ export type ConversationsViewRuntime = {
     readonly HeaderToggle: ComponentType<{ readonly sessionId: string }>
   } | null
   readonly reading: ReadingPositions
+  readonly pickWelcomeGreeting: (now?: Date) => WelcomeGreetingKey
 }
 
 const ConversationsContext = createContext<ConversationsViewRuntime | null>(null)

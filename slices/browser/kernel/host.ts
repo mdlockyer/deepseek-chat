@@ -63,7 +63,7 @@ export type BrowserHost = {
   getState(tabId: string): Promise<BrowserStateResult>
   /** Runs `script` in the page; resolves with its string result. */
   evalJs(tabId: string, script: string, isolatedWorld: boolean, timeoutMs?: number): Promise<string>
-  takeSnapshot(tabId: string, maxWidth?: number): Promise<BrowserSnapshotResult>
+  takeSnapshot(tabId: string, maxWidth?: number, isModel?: boolean): Promise<BrowserSnapshotResult>
   clearData(tabId: string): Promise<void>
   openDevtools(tabId: string): Promise<void>
   onState(handler: (payload: BrowserTabStatePayload) => void): () => void

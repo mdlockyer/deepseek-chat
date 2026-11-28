@@ -103,8 +103,12 @@ export type ToolRunContext = {
   readonly writeReplyState: (next: unknown, options?: { readonly persist?: boolean }) => void
   /** Current turn's dynamic environment context block, when available. */
   readonly environmentContext?: string
-  /** Optional lazy accessor for lead messages up to this call (used by `'fork'` subagents). */
+  /** Optional lazy accessor for completed lead messages up to this tool batch (used by `'fork'` subagents). */
   readonly forkMessages?: () => readonly unknown[]
+  /** Tool names declared for the current turn (used for child capability attenuation). */
+  readonly declaredToolNames?: ReadonlySet<string>
+  /** Effective capability toggle map for the current turn (after impliedCapabilities expansion). */
+  readonly enabledCapabilities?: Readonly<Record<string, boolean>>
 }
 
 /** Outcome returned by a capability's `run` method. */
@@ -143,27 +147,61 @@ export type AgentSourceSpec = {
   readonly verification: 'verified' | 'unverified'
 }
 
+/** Untrimmed child tool-call result supplied to `AgentProfileSpec.complete` for pure verification. */
+export type AgentToolResultEvidence = {
+  readonly toolName: string
+  readonly input: unknown
+  readonly content: string
+  readonly status: 'ok' | 'error' | 'aborted'
+  readonly sources?: readonly CitedSourceMeta[]
+  readonly payload?: unknown
+}
+
+/** Parsed per-run task resolution returned by `AgentProfileSpec.task`. */
+export type AgentTaskResolution =
+  | {
+      readonly kind: 'ok'
+      readonly message: string
+      readonly title?: string
+      readonly context?: 'clean' | 'fork'
+      readonly tools?: 'all' | 'none' | readonly string[]
+      readonly thinking?: boolean
+      readonly limits?: { readonly maxRounds: number; readonly maxToolCalls: number }
+    }
+  | { readonly kind: 'invalid'; readonly reason: string }
+
 /** Declarative subagent profile owned by a capability slice and executed by the subagents slice. */
 export type AgentProfileSpec = {
+  /** Stable profile identifier when declared dynamically via `declareAgentProfiles` (e.g. `'research'`). */
+  readonly id?: string
+  /** Short model-facing description explaining when to pick this profile. */
+  readonly description?: string
   /** Optional model override; when omitted, subagents use the active provider's default model. */
   readonly model?: string
   readonly thinking: boolean
   readonly label?: string
   /** Static system prompt for prompt-cache reuse. */
   readonly system: string
-  /** Allow-list of read-only tool names. */
-  readonly tools: readonly string[]
+  /** Allow-list of read-only tool names, or `'all'` to inherit all turn-eligible read tools. */
+  readonly tools: 'all' | readonly string[]
   readonly context: 'clean' | 'fork'
-  readonly finish: ToolDefinition
+  /**
+   * How the child completes its run:
+   * - `'tool'` (default): must call `finish` tool; ending without it triggers a forced-finish nudge.
+   * - `'text'`: final plain-text assistant turn with zero tool calls completes the run directly.
+   */
+  readonly finishMode?: 'tool' | 'text'
+  /** Structured finish tool required when `finishMode !== 'text'`. */
+  readonly finish?: ToolDefinition
   readonly limits: { readonly maxRounds: number; readonly maxToolCalls: number }
-  readonly task: (
-    input: unknown
-  ) =>
-    | { readonly kind: 'ok'; readonly message: string }
-    | { readonly kind: 'invalid'; readonly reason: string }
+  readonly task: (input: unknown) => AgentTaskResolution
   readonly complete: (
     output: unknown,
-    run: { readonly runId: string; readonly outcome: 'finished' | 'exhausted' }
+    run: {
+      readonly runId: string
+      readonly outcome: 'finished' | 'exhausted'
+      readonly toolResults?: readonly AgentToolResultEvidence[]
+    }
   ) => Promise<{ readonly content: string; readonly sources: readonly AgentSourceSpec[] }>
 }
 
@@ -173,6 +211,8 @@ export type LiveTrack = {
   readonly label: string
   readonly detail: string | null
   readonly status: 'running' | 'finished' | 'exhausted' | 'failed' | 'stopped'
+  /** Optional originating lead `tool_use` call ID for direct click-to-focus in Activity. */
+  readonly callId?: string
 }
 
 /** Tally unit aggregated across steps in the Front Stage Work Strip. */
@@ -210,6 +250,8 @@ export type ToolStepSummary = {
   readonly tally?: ToolStepTally
   /** Optional compact parallel live tracks (e.g. concurrent child agents). */
   readonly liveTracks?: readonly LiveTrack[]
+  /** Optional headline formatter while one or more `liveTracks` are running. */
+  readonly liveTrackVerb?: (runningCount: number) => string
   /** True when the step is paused waiting for user input (renders paused mark instead of active loader). */
   readonly waitingForUser?: boolean
   /** True for plumbing steps that should be folded out of the Activity timeline. */
@@ -337,6 +379,7 @@ export type TurnLifecycleHooks = {
     readonly reason: 'done' | 'user' | 'interrupted' | 'roundLimit'
     readonly readReplyState: () => unknown
     readonly writeReplyState: (next: unknown, options?: { readonly persist?: boolean }) => void
+    readonly enabledCapabilities?: Readonly<Record<string, boolean>>
   }): void
   /** Pure normalizer applied to persisted `capabilityState[id]` when loading a reply from storage. */
   onReplyHydrated?(state: unknown): unknown
@@ -346,6 +389,8 @@ export type DeclareToolsContext = {
   readonly questionText: string
   readonly enabledCapabilities: Readonly<Record<string, boolean>>
   readonly declaredToolsSoFar: readonly ToolDefinition[]
+  /** Specialized agent profiles declared for this turn by sibling capabilities. */
+  readonly declaredProfilesSoFar?: readonly AgentProfileSpec[]
 }
 
 /** Open capability plugin exported by any tool-bearing slice. */
@@ -355,7 +400,13 @@ export type ToolCapability = {
   /** Optional initial running progress emitted as soon as a call starts. */
   readonly initialProgress?: (toolName: string) => ToolProgress | undefined
   declareTools(turn: DeclareToolsContext): readonly ToolDefinition[]
-  instructions(declaredNames: ReadonlySet<string>, audience: ToolCaller['kind']): string | null
+  /** Optional turn-scoped subagent profiles contributed by this capability. */
+  declareAgentProfiles?(turn: DeclareToolsContext): readonly AgentProfileSpec[]
+  instructions(
+    declaredNames: ReadonlySet<string>,
+    audience: ToolCaller['kind'],
+    enabledCapabilities?: Readonly<Record<string, boolean>>
+  ): string | null
   describe?(name: string, audience: ToolCaller['kind']): ToolDefinition | null
   handles(name: string): boolean
   effectOf(name: string): ToolEffect
@@ -386,11 +437,23 @@ export type ToolRegistry = {
   readonly toggles: readonly ComposerToggleDescriptor[]
   /** Snapshot of current composer toggle states keyed by capability ID. */
   snapshotEnabled(): Record<string, boolean>
+  /** Expands a capability toggle map with any configured `impliedCapabilities` without mutating toggles. */
+  resolveEnabledCapabilities(
+    enabledCapabilities: Readonly<Record<string, boolean>>
+  ): Record<string, boolean>
   declare(turn: {
     readonly questionText: string
     readonly enabledCapabilities: Readonly<Record<string, boolean>>
   }): ToolDefinition[]
-  instructions(declaredNames: ReadonlySet<string>, audience: ToolCaller['kind']): string[]
+  declareProfiles(turn: {
+    readonly questionText: string
+    readonly enabledCapabilities: Readonly<Record<string, boolean>>
+  }): AgentProfileSpec[]
+  instructions(
+    declaredNames: ReadonlySet<string>,
+    audience: ToolCaller['kind'],
+    enabledCapabilities?: Readonly<Record<string, boolean>>
+  ): string[]
   describe(name: string, audience: ToolCaller['kind']): ToolDefinition | null
   capabilityIdOf(name: string): string | null
   initialProgressOf(name: string): ToolProgress | undefined

@@ -30,9 +30,11 @@ import styles from './Sider.module.css'
 export const Sider = ({
   mobile = false,
   collapsed = false,
+  resizing = false,
 }: {
   mobile?: boolean
   collapsed?: boolean
+  resizing?: boolean
 }) => {
   const t = useTranslate()
   const tc = useConversationsTranslate()
@@ -113,7 +115,12 @@ export const Sider = ({
 
   return (
     <div
-      className={clsx(styles.sider, mobile && styles.mobile, collapsed && styles.collapsedSider)}
+      className={clsx(
+        styles.sider,
+        mobile && styles.mobile,
+        collapsed && styles.collapsedSider,
+        resizing && styles.siderResizing
+      )}
       aria-hidden={collapsed || undefined}
     >
       <div className={styles.siderInner}>

@@ -98,7 +98,10 @@ export const SidePanel = ({
     if (!open) {
       return
     }
-    if (layout.getState().mode === 'expanded' && window.innerWidth - resolvedWidth - 261 < 420) {
+    if (
+      layout.getState().mode === 'expanded' &&
+      window.innerWidth - resolvedWidth - layout.getSiderWidth() < 420
+    ) {
       layout.setSiderCollapsed(true)
     }
   }, [layout, open, resolvedWidth])

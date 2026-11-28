@@ -45,8 +45,6 @@ export type {
   BrowserToolRunResult,
   SessionBrowserState,
 } from '../kernel/index.js'
-export { computeSomBadgeBoxes } from '../cells/tools/index.js'
-export { isHttpUrl, normalizeOmniboxInput } from '../kernel/index.js'
 
 const BROWSER_TOGGLE_KEY = 'chat-demo:browser'
 
@@ -63,6 +61,8 @@ export type BrowserSliceDeps = {
   /** Ephemeral user feedback port; defaults to a safe no-op for headless callers. */
   readonly notify?: NoticePort
   readonly newId?: () => string
+  /** Optional delay scheduler override for deterministic headless tests. */
+  readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>
 }
 
 export const createBrowserSlice = (deps: BrowserSliceDeps) => {
@@ -85,8 +85,9 @@ export const createBrowserSlice = (deps: BrowserSliceDeps) => {
         }),
     },
     newId: deps.newId ?? (() => crypto.randomUUID()),
+    wait: deps.wait,
   })
-  const tools = createBrowserTools(controller, deps.host)
+  const tools = createBrowserTools(controller, deps.host, { wait: deps.wait })
   const desktop = deps.host !== null
 
   let enabled = deps.store.get(BROWSER_TOGGLE_KEY) === 'true'

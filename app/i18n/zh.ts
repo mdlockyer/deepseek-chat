@@ -11,4 +11,5 @@ export const zh = {
   widenPanel: '加宽面板',
   narrowPanel: '收窄面板',
   resizeSidePanel: '调整侧栏宽度',
+  resizeSidebar: '调整侧边栏宽度',
 } as const

@@ -28,6 +28,10 @@ import { serializeWorkspaceFileForArchive, workspaceFilesPresenter } from './pre
 import { createPreviewPanel } from './PreviewPanel.js'
 import { createPreviewState, type PreviewViewMode, type SessionPreviewState } from './state.js'
 import {
+  AGENT_PREVIEW_TOOL_INSTRUCTIONS,
+  AGENT_PREVIEW_TOOL_NAMES,
+  AGENT_PREVIEW_TOOLS,
+  LIST_FILES_TOOL_NAME,
   PREVIEW_TOOL_INSTRUCTIONS,
   PREVIEW_TOOL_NAMES,
   PREVIEW_TOOLS,
@@ -47,20 +51,6 @@ export type { PreviewHost, WorkspaceViews } from './context.js'
 export type { PreviewViewMode, SessionPreviewState } from './state.js'
 export type { FileToolDefinition, PreviewToolRunResult } from './tools.js'
 export type { FileRecord } from './workspace.js'
-/** File-format rules (pure): MIME inference, preview kind, highlight language, CSV/TSV parsing. */
-export {
-  classifyPreviewKind,
-  getCodeLanguage,
-  inferMimeType,
-  parseDelimitedText,
-  supportsPreviewToggle,
-} from './fileKinds.js'
-export {
-  collectWorkspaceArtifacts,
-  makeArtifactKey,
-  makeUploadPreviewKey,
-  normalizeWorkspacePath,
-} from './workspace.js'
 
 export type WorkspaceFilesDeps = {
   readonly log: EventLog
@@ -238,14 +228,25 @@ export const createWorkspaceFilesSlice = (deps: WorkspaceFilesDeps) => {
   const capability: ToolCapability = {
     id: 'workspace-files',
     declareTools: () => PREVIEW_TOOLS,
-    instructions: (names, audience) =>
-      audience === 'reply' && [...names].some((name) => PREVIEW_TOOL_NAMES.has(name))
+    instructions: (names, audience) => {
+      if (audience === 'agent') {
+        return [...names].some((name) => AGENT_PREVIEW_TOOL_NAMES.has(name))
+          ? AGENT_PREVIEW_TOOL_INSTRUCTIONS
+          : null
+      }
+      return [...names].some((name) => PREVIEW_TOOL_NAMES.has(name))
         ? PREVIEW_TOOL_INSTRUCTIONS
-        : null,
-    describe: (name, audience) =>
-      audience === 'reply' ? (PREVIEW_TOOLS.find((tool) => tool.name === name) ?? null) : null,
+        : null
+    },
+    describe: (name, audience) => {
+      if (audience === 'agent') {
+        return AGENT_PREVIEW_TOOLS.find((tool) => tool.name === name) ?? null
+      }
+      return PREVIEW_TOOLS.find((tool) => tool.name === name) ?? null
+    },
     handles: (name) => PREVIEW_TOOL_NAMES.has(name),
-    effectOf: (name) => (name === READ_FILE_TOOL_NAME ? 'read' : 'artifact'),
+    effectOf: (name) =>
+      name === READ_FILE_TOOL_NAME || name === LIST_FILES_TOOL_NAME ? 'read' : 'artifact',
     run: async (call, ctx) => {
       const outcome = await runPreviewTool(call.name, call.input, {
         records: getRecords(ctx.sessionId),
@@ -299,7 +300,12 @@ export const createWorkspaceFilesSlice = (deps: WorkspaceFilesDeps) => {
       const saved = new Map<string, { path: string; title?: string; version?: number }>()
       const failed = new Map<string, { path: string; tool: string; reason: string }>()
       for (const { call, result } of entries) {
-        if (!result || result.status === 'running' || call.name === READ_FILE_TOOL_NAME) {
+        if (
+          !result ||
+          result.status === 'running' ||
+          call.name === READ_FILE_TOOL_NAME ||
+          call.name === LIST_FILES_TOOL_NAME
+        ) {
           continue
         }
         const inputPath =

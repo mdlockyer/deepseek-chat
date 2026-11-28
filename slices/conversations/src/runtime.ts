@@ -53,6 +53,7 @@ import {
 import {
   INITIAL_CONVERSATIONS_STATE,
   appendBranch,
+  appendWelcomeHistory,
   canContinueReply,
   canResumeToolLoop,
   computeCompactionPolicy,
@@ -72,10 +73,13 @@ import {
   isSessionStreaming,
   lazyTranslate,
   normalizeSession,
+  parseWelcomeHistory,
+  pickWelcomeGreeting,
   prepareDraftMessage,
   reduceConversations,
   sameSummary,
   selectVersion,
+  serializeWelcomeHistory,
   settleReply,
   toHistoryPrefixMessages,
   trimAfterLastToolResult,
@@ -88,6 +92,7 @@ import {
   type Message,
   type Session,
   type UserMessage,
+  type WelcomeGreetingKey,
 } from '../kernel/index.js'
 
 export type ConversationsParams = ReplyRunnerParams
@@ -127,6 +132,7 @@ export type ConversationsDeps = {
 }
 
 const THINKING_TOGGLE_KEY = 'chat-demo:thinking'
+const WELCOME_HISTORY_KEY = 'chat-demo:welcome-history'
 const SESSION_CACHE_LIMIT = 5
 const NO_MESSAGES: readonly Message[] = []
 const NO_CHECKPOINTS: readonly CompactionCheckpoint[] = []
@@ -156,6 +162,16 @@ export const createConversationsRuntime = (deps: ConversationsDeps) => {
   const uploads = createUploadsController(provider)
   const drafts = createDraftsController(uploads, newId)
   const reading = createReadingPositions()
+
+  const pickNextWelcomeGreeting = (now: Date = new Date()): WelcomeGreetingKey => {
+    const recent = parseWelcomeHistory(deps.store.get(WELCOME_HISTORY_KEY))
+    const picked = pickWelcomeGreeting(now, recent)
+    deps.store.set(
+      WELCOME_HISTORY_KEY,
+      serializeWelcomeHistory(appendWelcomeHistory(recent, picked))
+    )
+    return picked
+  }
 
   const useThinkingStore = create<{ thinking: boolean }>(() => ({
     thinking: deps.store.get(THINKING_TOGGLE_KEY) === 'true',
@@ -1261,6 +1277,7 @@ export const createConversationsRuntime = (deps: ConversationsDeps) => {
     requestTurnInspection,
     activity,
     reading,
+    pickWelcomeGreeting: pickNextWelcomeGreeting,
   }
 
   return {

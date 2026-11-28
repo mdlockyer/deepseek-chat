@@ -26,6 +26,7 @@ import {
   type SettingsSection,
   type StreamTrace,
 } from '@deepseek-chat/slice-conversations'
+import { createDeepResearchSlice, type DeepResearchSlice } from '@deepseek-chat/slice-deep-research'
 import {
   createHistoryBackupSlice,
   type HistoryBackupSlice,
@@ -64,6 +65,7 @@ export type EnabledSlices = {
   readonly preferences?: boolean
   readonly voice?: boolean
   readonly webResearch?: boolean
+  readonly deepResearch?: boolean
   readonly python?: boolean
   readonly workspaceFiles?: boolean
   readonly browser?: boolean
@@ -105,6 +107,10 @@ export type AppRuntimeConfig = {
   readonly syncDocumentTheme?: boolean
 }
 
+export const IMPLIED_CAPABILITIES: Readonly<Record<string, readonly string[]>> = {
+  'deep-research': ['web-research'],
+}
+
 /**
  * Static cross-capability prompt guidance emitted only when all required capabilities are active
  * in the same turn. Keeps standalone slice instructions free of sibling references while staying
@@ -114,7 +120,7 @@ export const COMPOSITION_PROMPT_NOTES: readonly CompositionPromptNote[] = [
   {
     requires: ['web-research', 'browser'],
     audience: 'reply',
-    text: 'Choosing between Web Research and the Built-in Browser: reach for `web_search` and `web_scrape` first when you only need current facts, articles, docs, or clean Markdown from public URLs. Switch to the Built-in Browser when you need interactive page manipulation (clicking, typing, signing in, bypassing client-side loading states) or visual inspection of a live site.',
+    text: 'Choosing between Web Search and the Built-in Browser: reach for `web_search` and `web_scrape` first when you only need current facts, articles, docs, or clean Markdown from public URLs. Switch to the Built-in Browser when you need interactive page manipulation (clicking, typing, signing in, bypassing client-side loading states) or visual inspection of a live site.',
   },
   {
     requires: ['web-research', 'workspace-files'],
@@ -130,6 +136,31 @@ export const COMPOSITION_PROMPT_NOTES: readonly CompositionPromptNote[] = [
     requires: ['browser', 'workspace-files'],
     audience: 'reply',
     text: 'Local deliverables vs Built-in Browser: never point `browser_navigate` at `file://` or `data:` URLs to preview HTML, Markdown, SVG, or charts you generated. Deliver local documents with `present_file` and update them with `edit_file` so they open in the dedicated File Preview panel.',
+  },
+  {
+    requires: ['subagents', 'workspace-files'],
+    audience: 'reply',
+    text: 'Subagents and Workspace Files: clean-context subagents can discover and inspect UTF-8 text attachments and workspace artifacts with `list_files` and `read_file`. Name the exact file paths in `task` whenever you know them. For binary PDFs or image attachments, use `context: "fork"` so the subagent sees the conversation attachments directly.',
+  },
+  {
+    requires: ['deep-research', 'ask-user'],
+    audience: 'reply',
+    text: 'Deep Research scope clarification: use `ask_user` before fanning out only when the prompt has genuine scope ambiguity (such as unclear audience, timeframe, or evaluation criteria). Skip `ask_user` when the request is already specific.',
+  },
+  {
+    requires: ['deep-research', 'subagents'],
+    audience: 'reply',
+    text: 'Deep Research delegation: spawn 3 to 5 concurrent `subagent` runs with `profile: "research"` (1 to 2 for narrow topics), giving each a concise `title`, distinct `boundaries`, and an 8 to 12 call budget (`effort: "standard"` or `"thorough"`). Collect findings incrementally with `wait({ until: "any" })`, cancel a stalled straggler with `stop_subagent` once the other tracks finish, and spawn one clean-context verification `subagent` (`profile: "general"`) on high-stakes or data-heavy reports to audit key numbers and contradictions.',
+  },
+  {
+    requires: ['deep-research', 'workspace-files'],
+    audience: 'reply',
+    text: 'Deep Research report delivery: deliver the complete standalone report with `present_file` (opening with a 2-sentence top-line summary, using clickable Markdown links `[Source](url)`, and ending with a brief Unresolved section for conflicting or missing data). Keep the chat reply to a concise executive takeaway (citing top sources with `[ref:N]` so the Sources panel populates) plus a pointer to the report in File Preview.',
+  },
+  {
+    requires: ['deep-research', 'browser'],
+    audience: 'reply',
+    text: 'Deep Research with the Built-in Browser: if one research sub-question requires an interactive, login-gated, or live-rendered page that headless `web_scrape` cannot read, investigate that specific thread directly with the Built-in Browser from the lead while parallel subagents cover public sources.',
   },
 ]
 
@@ -152,6 +183,7 @@ export const createAppRuntime = (config: AppRuntimeConfig) => {
     preferences: config.enabledSlices?.preferences ?? true,
     voice: config.enabledSlices?.voice ?? true,
     webResearch: config.enabledSlices?.webResearch ?? true,
+    deepResearch: config.enabledSlices?.deepResearch ?? true,
     python: config.enabledSlices?.python ?? true,
     workspaceFiles: config.enabledSlices?.workspaceFiles ?? true,
     browser: config.enabledSlices?.browser ?? true,
@@ -253,6 +285,10 @@ export const createAppRuntime = (config: AppRuntimeConfig) => {
       })
     : null
 
+  const deepResearch: DeepResearchSlice | null = enabled.deepResearch
+    ? createDeepResearchSlice({ store })
+    : null
+
   const python: PythonSlice | null = enabled.python
     ? createPythonSlice({
         log,
@@ -297,21 +333,31 @@ export const createAppRuntime = (config: AppRuntimeConfig) => {
     ...(workspaceFiles ? [workspaceFiles.capability] : []),
     ...(askUser ? [askUser.capability] : []),
     ...(webResearch ? [webResearch.capability] : []),
+    ...(deepResearch ? [deepResearch.capability] : []),
     ...(python ? [python.capability] : []),
     ...(browser ? [browser.capability] : []),
     ...(config.extraCapabilities ?? []),
   ]
-  const childToolHost = createToolRegistry(baseCapabilities, COMPOSITION_PROMPT_NOTES)
+  const childToolHost = createToolRegistry(
+    baseCapabilities,
+    COMPOSITION_PROMPT_NOTES,
+    IMPLIED_CAPABILITIES
+  )
   const subagents: SubagentsSlice | null = enabled.subagents
     ? createSubagentsSlice({
         log,
         provider,
         toolHost: childToolHost,
+        store,
         newId: createId,
       })
     : null
   const toolRegistry = subagents
-    ? createToolRegistry([...baseCapabilities, subagents.capability], COMPOSITION_PROMPT_NOTES)
+    ? createToolRegistry(
+        [...baseCapabilities, subagents.capability],
+        COMPOSITION_PROMPT_NOTES,
+        IMPLIED_CAPABILITIES
+      )
     : childToolHost
 
   const headerActions: ComponentType<{ readonly sessionId: string }>[] = [
@@ -378,7 +424,7 @@ export const createAppRuntime = (config: AppRuntimeConfig) => {
     },
   })
 
-  const layout: SiderLayoutController = createSiderLayoutController(log, conversations)
+  const layout: SiderLayoutController = createSiderLayoutController(store, log, conversations)
 
   const historyBackup: HistoryBackupSlice | null = enabled.historyBackup
     ? createHistoryBackupSlice({
@@ -420,6 +466,7 @@ export const createAppRuntime = (config: AppRuntimeConfig) => {
     browser?.dispose()
     workspaceFiles?.dispose()
     python?.dispose()
+    deepResearch?.dispose()
     webResearch?.dispose()
     voice?.dispose()
     account.dispose()
@@ -443,7 +490,10 @@ export const createAppRuntime = (config: AppRuntimeConfig) => {
     layout: {
       useStore: layout.useStore,
       getState: layout.getState,
+      getSiderWidth: layout.getSiderWidth,
       setSiderCollapsed: layout.setSiderCollapsed,
+      setSiderWidth: layout.setSiderWidth,
+      setSiderResizing: layout.setSiderResizing,
     },
     settingsDialog: {
       useStore: useSettingsDialog,
@@ -463,6 +513,7 @@ export const createAppRuntime = (config: AppRuntimeConfig) => {
       account,
       voice,
       webResearch,
+      deepResearch,
       python,
       workspaceFiles,
       browser,

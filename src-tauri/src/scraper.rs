@@ -258,6 +258,13 @@ pub(crate) fn is_same_scrape_host(expected: &Url, candidate: &Url) -> bool {
 }
 
 fn build_http_client(enforce_ssrf: bool) -> reqwest::Client {
+    build_http_client_inner(enforce_ssrf, enforce_ssrf)
+}
+
+fn build_http_client_inner(
+    enforce_redirect_ssrf: bool,
+    enforce_dns_ssrf: bool,
+) -> reqwest::Client {
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_HEADER));
     headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US,en;q=0.9"));
@@ -266,7 +273,9 @@ fn build_http_client(enforce_ssrf: bool) -> reqwest::Client {
         if attempt.previous().len() >= MAX_REDIRECTS {
             return attempt.error(format!("Too many redirects (exceeded {MAX_REDIRECTS})."));
         }
-        if enforce_ssrf && let Err(reason) = validate_scrape_url(attempt.url().as_str()) {
+        if enforce_redirect_ssrf
+            && let Err(reason) = validate_scrape_url(attempt.url().as_str())
+        {
             return attempt.error(reason);
         }
         attempt.follow()
@@ -278,7 +287,7 @@ fn build_http_client(enforce_ssrf: bool) -> reqwest::Client {
         .redirect(redirect_policy)
         .connect_timeout(Duration::from_secs(15));
 
-    if enforce_ssrf {
+    if enforce_dns_ssrf {
         builder = builder.dns_resolver(Arc::new(SafeDnsResolver));
     }
 
@@ -748,7 +757,7 @@ async fn send_with_transient_retry(
                         continue;
                     }
                 }
-                return Err(format!("Failed to fetch URL: {error}"));
+                return Err(format_reqwest_error(&error));
             }
             Err(_) => {
                 return Err(format!(
@@ -759,6 +768,20 @@ async fn send_with_transient_retry(
         }
     }
     unreachable!("loop always returns on attempt 1")
+}
+
+fn format_reqwest_error(error: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    let mut parts = vec![error.to_string()];
+    let mut source = error.source();
+    while let Some(err) = source {
+        let msg = err.to_string();
+        if parts.last().map(String::as_str) != Some(msg.as_str()) {
+            parts.push(msg);
+        }
+        source = err.source();
+    }
+    format!("Failed to fetch URL: {}", parts.join(": "))
 }
 
 async fn fetch_and_extract_http(
@@ -1594,8 +1617,10 @@ mod tests {
         let pdf_payload = Arc::new(build_minimal_pdf(Some("Attention Is All You Need")));
         let flaky_hits = Arc::new(AtomicUsize::new(0));
         let forbidden_hits = Arc::new(AtomicUsize::new(0));
+        let saw_markdown_accept = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flaky_clone = Arc::clone(&flaky_hits);
         let forbidden_clone = Arc::clone(&forbidden_hits);
+        let saw_md_clone = Arc::clone(&saw_markdown_accept);
         let pdf_clone = Arc::clone(&pdf_payload);
 
         let (addr, _server) = spawn_mock_server(move |req| {
@@ -1603,10 +1628,9 @@ mod tests {
             let path = first_line.split_whitespace().nth(1).unwrap_or("/");
             match path {
                 "/md" => {
-                    assert!(
-                        req.to_ascii_lowercase().contains("accept: text/markdown"),
-                        "expected Accept: text/markdown header in request: {req}"
-                    );
+                    if req.to_ascii_lowercase().contains("accept: text/markdown") {
+                        saw_md_clone.store(true, Ordering::SeqCst);
+                    }
                     let body = "# Negotiated Doc\n\nDirect markdown from edge.";
                     format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/markdown; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1664,6 +1688,10 @@ mod tests {
         let md = fetch_and_extract_http(&client, &md_url, timeout)
             .await
             .unwrap();
+        assert!(
+            saw_markdown_accept.load(Ordering::SeqCst),
+            "expected Accept: text/markdown header in request"
+        );
         assert_eq!(md.source, "markdown-negotiated");
         assert_eq!(md.title.as_deref(), Some("Negotiated Doc"));
 
@@ -1708,18 +1736,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn redirect_policy_blocks_ssrf_targets_and_excessive_hops() {
+        let secret_hits = Arc::new(AtomicUsize::new(0));
+        let secret_clone = Arc::clone(&secret_hits);
+        let (addr, _server) = spawn_mock_server(move |req| {
+            let first_line = req.lines().next().unwrap_or("");
+            let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+            match path {
+                "/to-imds" => b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                "/to-gcp-meta" => b"HTTP/1.1 302 Found\r\nLocation: http://metadata.google.internal/computeMetadata/v1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                "/to-loopback" => format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    req.lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("host:"))
+                        .and_then(|l| l.rsplit(':').next())
+                        .map(str::trim)
+                        .unwrap_or("80")
+                )
+                .into_bytes(),
+                "/secret" => {
+                    secret_clone.fetch_add(1, Ordering::SeqCst);
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret".to_vec()
+                }
+                "/loop" => b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            }
+        })
+        .await;
+
+        let timeout = Duration::from_secs(5);
+        // Exercise the exact production redirect policy with enforce_ssrf=true while allowing the
+        // initial hop to reach our local mock server.
+        let redirect_guard_client = build_http_client_inner(true, false);
+
+        for (path, label) in [
+            ("/to-imds", "IMDS 169.254.169.254"),
+            ("/to-gcp-meta", "GCP metadata.google.internal"),
+            ("/to-loopback", "loopback 127.0.0.1"),
+        ] {
+            let url = Url::parse(&format!("http://{addr}{path}")).unwrap();
+            let err = fetch_and_extract_http(&redirect_guard_client, &url, timeout)
+                .await
+                .expect_err(&format!("redirect to {label} must be blocked"));
+            assert!(
+                err.contains("Blocked request"),
+                "expected SSRF block reason for {label}, got: {err}"
+            );
+        }
+        assert_eq!(
+            secret_hits.load(Ordering::SeqCst),
+            0,
+            "redirected loopback target must never be requested"
+        );
+
+        let loop_client = build_http_client(false);
+        let loop_url = Url::parse(&format!("http://{addr}/loop")).unwrap();
+        let loop_err = fetch_and_extract_http(&loop_client, &loop_url, timeout)
+            .await
+            .expect_err("infinite redirect loop must fail");
+        assert!(
+            loop_err.contains("Too many redirects"),
+            "expected redirect cap error, got: {loop_err}"
+        );
+
+        // Full enforce_ssrf=true client also blocks DNS resolution of localhost via SafeDnsResolver.
+        let full_ssrf_client = build_http_client(true);
+        let localhost_url = Url::parse(&format!("http://localhost:{}/secret", addr.port())).unwrap();
+        let dns_err = fetch_and_extract_http(&full_ssrf_client, &localhost_url, timeout)
+            .await
+            .expect_err("SafeDnsResolver must block localhost");
+        assert!(
+            !dns_err.is_empty() && secret_hits.load(Ordering::SeqCst) == 0,
+            "localhost must never reach handler: {dns_err}"
+        );
+    }
+
+    #[tokio::test]
     async fn per_host_semaphore_caps_concurrent_scrapes_per_host_at_two() {
         let state = Arc::new(ScraperState::default());
         let active = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
         let url = Url::parse("https://docs.example.com/page").unwrap();
+        let acquired = Arc::new(tokio::sync::Barrier::new(MAX_CONCURRENT_PER_HOST + 1));
+        let release = Arc::new(tokio::sync::Notify::new());
 
         let mut handles = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..MAX_CONCURRENT_PER_HOST {
             let state = Arc::clone(&state);
             let active = Arc::clone(&active);
             let peak = Arc::clone(&peak);
             let url = url.clone();
+            let acquired = Arc::clone(&acquired);
+            let release = Arc::clone(&release);
             handles.push(tokio::spawn(async move {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 let _permits =
@@ -1728,13 +1836,46 @@ mod tests {
                         .unwrap();
                 let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(cur, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                acquired.wait().await;
+                release.notified().await;
                 active.fetch_sub(1, Ordering::SeqCst);
             }));
         }
+
+        tokio::time::timeout(Duration::from_secs(2), acquired.wait())
+            .await
+            .expect("all MAX_CONCURRENT_PER_HOST permits must be acquired concurrently");
+        assert_eq!(peak.load(Ordering::SeqCst), MAX_CONCURRENT_PER_HOST);
+
+        // While all per-host permits are held, an additional request to the same host must block
+        // until its deadline expires.
+        let extra_deadline = Instant::now() + Duration::from_millis(50);
+        let extra = acquire_host_and_http_permits(
+            &state,
+            &url,
+            extra_deadline,
+            Duration::from_millis(50),
+        )
+        .await;
+        assert!(
+            extra.is_err(),
+            "third concurrent permit for the same host must be blocked"
+        );
+
+        release.notify_waiters();
         for h in handles {
             h.await.unwrap();
         }
-        assert_eq!(peak.load(Ordering::SeqCst), MAX_CONCURRENT_PER_HOST);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+
+        // After holders drop their permits, a subsequent acquire succeeds immediately.
+        let after = acquire_host_and_http_permits(
+            &state,
+            &url,
+            Instant::now() + Duration::from_secs(2),
+            Duration::from_secs(2),
+        )
+        .await;
+        assert!(after.is_ok(), "permits must be released after holders finish");
     }
 }

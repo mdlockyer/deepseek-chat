@@ -13,11 +13,16 @@ import type {
 } from '@deepseek-chat/lib-tools'
 import { getCodeLanguage } from './fileKinds.js'
 import { workspaceMessages } from './messages.js'
-import { EDIT_FILE_TOOL_NAME, PRESENT_FILE_TOOL_NAME, READ_FILE_TOOL_NAME } from './tools.js'
+import {
+  EDIT_FILE_TOOL_NAME,
+  LIST_FILES_TOOL_NAME,
+  PRESENT_FILE_TOOL_NAME,
+  READ_FILE_TOOL_NAME,
+} from './tools.js'
 import styles from './FileActivity.module.css'
 
 type FileActionPayload = {
-  readonly tool: 'present_file' | 'edit_file' | 'read_file'
+  readonly tool: 'present_file' | 'edit_file' | 'read_file' | 'list_files'
   readonly path: string
   readonly title?: string
   readonly version?: number
@@ -40,10 +45,12 @@ const readAction = (
       ? 'edit_file'
       : call.name === READ_FILE_TOOL_NAME
         ? 'read_file'
-        : 'present_file'
+        : call.name === LIST_FILES_TOOL_NAME
+          ? 'list_files'
+          : 'present_file'
   return {
     tool,
-    path: typeof input?.path === 'string' ? input.path : 'file',
+    path: typeof input?.path === 'string' ? input.path : tool === 'list_files' ? '' : 'file',
     ...(typeof input?.title === 'string' && input.title.trim()
       ? { title: input.title.trim() }
       : {}),
@@ -91,6 +98,9 @@ export const serializeWorkspaceFileForArchive = (
   if (call.name === READ_FILE_TOOL_NAME) {
     return [{ type: 'MARKDOWN', content: fence('text', `[Read ${action.path}]`), separate: true }]
   }
+  if (call.name === LIST_FILES_TOOL_NAME) {
+    return [{ type: 'MARKDOWN', content: fence('text', '[Listed files]'), separate: true }]
+  }
   return []
 }
 
@@ -98,13 +108,17 @@ const FileStepDetail = ({ entry, sessionId, openFile }: ActivityStepDetailProps)
   const t = workspaceMessages.useTranslate()
   const { call, result } = entry
   const action = readAction(call, result)
-  const key =
-    action.tool === 'edit_file'
-      ? 'activityFileEdited'
-      : action.tool === 'read_file'
-        ? 'activityFileRead'
-        : 'activityFilePresented'
-  const actionLabel = t(key, { path: action.title || action.path })
+  const actionLabel =
+    action.tool === 'list_files'
+      ? t('activityFileListed')
+      : t(
+          action.tool === 'edit_file'
+            ? 'activityFileEdited'
+            : action.tool === 'read_file'
+              ? 'activityFileRead'
+              : 'activityFilePresented',
+          { path: action.title || action.path }
+        )
   const fileRef = result?.files?.[0]
   const failed = Boolean(result && result.status !== 'ok' && result.status !== 'running')
 
@@ -153,7 +167,10 @@ export const workspaceFilesPresenter: ToolStepPresenter = {
       lane: 'files',
       icon: <IconBrowseOutline16 />,
       liveVerb: workspaceMessages.translate(locale, 'activityFileWorking'),
-      detail: action.title || action.path,
+      detail:
+        action.tool === 'list_files'
+          ? workspaceMessages.translate(locale, 'activityFileListed')
+          : action.title || action.path,
       ...(version ? { meta: version } : {}),
       hasDetail: true,
       stillRunning: running && streaming,

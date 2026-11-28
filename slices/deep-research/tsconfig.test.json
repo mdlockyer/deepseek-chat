@@ -11,13 +11,16 @@
       "path": "."
     },
     {
-      "path": "../agent"
+      "path": "../../libs/tools"
     },
     {
-      "path": "../tools"
+      "path": "../../libs/ui"
     },
     {
       "path": "../../spine"
+    },
+    {
+      "path": "../../test-support"
     }
   ]
 }

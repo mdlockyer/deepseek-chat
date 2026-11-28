@@ -26,10 +26,6 @@ export type FirecrawlParams = {
   max429Retries: number
   /** Maximum Firecrawl credits spent within one reply (0 = unlimited). */
   maxCreditsPerReply: number
-  /** Maximum model rounds for a `research` subagent. */
-  researchMaxRounds: number
-  /** Maximum tool calls for a `research` subagent. */
-  researchMaxToolCalls: number
 }
 
 export const DEFAULT_FIRECRAWL_PARAMS: FirecrawlParams = {
@@ -46,8 +42,6 @@ export const DEFAULT_FIRECRAWL_PARAMS: FirecrawlParams = {
   backoff429Ms: 2_000,
   max429Retries: 3,
   maxCreditsPerReply: 120,
-  researchMaxRounds: 12,
-  researchMaxToolCalls: 16,
 }
 
 export type WebAudience = 'reply' | 'agent'

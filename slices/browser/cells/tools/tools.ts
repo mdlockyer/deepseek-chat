@@ -310,7 +310,7 @@ const formatPageTextSection = (text: string, totalChars: number, maxChars: numbe
   return `${text.slice(0, finalSlice)}${makeNotice(finalSlice)}`
 }
 
-const delay = (ms: number, signal: AbortSignal): Promise<void> => {
+const defaultDelay = (ms: number, signal: AbortSignal): Promise<void> => {
   if (signal.aborted) {
     return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
   }
@@ -416,7 +416,12 @@ const formatSnapshot = (
 }
 
 /** Runs the browser tools against the slice's controller and the desktop host (one call at a time). */
-export const createBrowserTools = (controller: BrowserController, host: BrowserHost | null) => {
+export const createBrowserTools = (
+  controller: BrowserController,
+  host: BrowserHost | null,
+  options: { readonly wait?: (ms: number, signal: AbortSignal) => Promise<void> } = {}
+) => {
+  const delay = options.wait ?? defaultDelay
   const desktop = host !== null
   const native = host ?? NO_HOST
   const {
@@ -610,7 +615,7 @@ export const createBrowserTools = (controller: BrowserController, host: BrowserH
       // Capture one clean screenshot for the user-facing transcript, then composite `[eN]` SoM
       // badges deterministically onto a copy for the model (no page DOM mutation or paint race).
       const cleanShot = await native
-        .takeSnapshot(tabId, 1280)
+        .takeSnapshot(tabId, 1280, true)
         // The snapshot script hid the agent cursor so the capture stays clean; bring it back.
         .finally(() => cursor.restoreAfterCapture(tabId))
       previewImages.push(cleanShot.dataUrl)

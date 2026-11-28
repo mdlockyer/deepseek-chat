@@ -45,6 +45,7 @@ export type BrowserControllerDeps = {
     downloadBlocked(reason: string): void
   }
   readonly newId: () => string
+  readonly wait?: (ms: number, signal: AbortSignal) => Promise<void>
 }
 
 const reportHostError = (action: string, error: unknown) => {
@@ -65,7 +66,7 @@ export const createBrowserController = (deps: BrowserControllerDeps): BrowserCon
 
   const nativeCreated = new Set<string>()
   const pendingCreates = new Map<string, Promise<void>>()
-  const navWait = createNavWaitTracker(get)
+  const navWait = createNavWaitTracker(get, deps.wait)
   let eventsBound = false
 
   let nativeSyncRunning = false
@@ -603,7 +604,7 @@ export const createBrowserController = (deps: BrowserControllerDeps): BrowserCon
     const capturedTabId = active.id
     const capturedUrl = active.url
     try {
-      const snap = await native.takeSnapshot(capturedTabId, 1280)
+      const snap = await native.takeSnapshot(capturedTabId, 1280, false)
       dispatch({
         type: 'setTabSnapshot',
         sessionId,

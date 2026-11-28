@@ -453,6 +453,7 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
       tools: CreateMessageRequest['tools']
       history: Message[]
       question: UserMessage
+      continueReply?: AssistantMessage
       declaredClientNames: ReadonlySet<string>
       inlineBlobs?: ReadonlyMap<string, InlineAttachmentData>
     } | null = null
@@ -509,6 +510,7 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
     }
 
     const settleTurnHooks = (reason: 'done' | 'user' | 'interrupted' | 'roundLimit') => {
+      const enabledCapabilities = initial.enabledCapabilities ?? {}
       for (const { capabilityId, hooks } of host.tools.turnHooks) {
         hooks.onTurnSettled?.({
           sessionId,
@@ -516,6 +518,7 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
           reason,
           readReplyState: () => readCapState(capabilityId),
           writeReplyState: (next, opts) => writeCapState(capabilityId, next, opts),
+          enabledCapabilities,
         })
       }
     }
@@ -567,6 +570,22 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
 
     const runToolCalls = async (calls: ToolCallPart[]) => {
       const maxParallel = Math.max(1, host.params.maxParallelReadCalls)
+      // Snapshot the end of the last completed tool round BEFORE executing this batch so forked
+      // subagents see only balanced prior rounds and never unmatched `tool_use` blocks.
+      let completedRoundEnd = 0
+      for (let idx = reply.blocks.length - 1; idx >= 0; idx -= 1) {
+        if (reply.blocks[idx]?.type === 'tool_result') {
+          completedRoundEnd = idx + 1
+          break
+        }
+      }
+      const replyBeforeBatch: AssistantMessage = {
+        ...reply,
+        blocks: reply.blocks.slice(0, completedRoundEnd),
+      }
+      const effectiveEnabled = host.tools.resolveEnabledCapabilities(
+        initial.enabledCapabilities ?? {}
+      )
       const updateResult = (callId: string, patch: Partial<ToolResultPart>) => {
         reply = {
           ...reply,
@@ -603,13 +622,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
         }
         flush()
 
-        const spawnIndex = reply.blocks.findIndex(
-          (block) => block.type === 'tool_use' && block.id === call.id
-        )
-        const replyBeforeCall: AssistantMessage = {
-          ...reply,
-          blocks: spawnIndex >= 0 ? reply.blocks.slice(0, spawnIndex) : reply.blocks,
-        }
         const effectiveCapId = capabilityId ?? call.name
         const currentEnv = resolveEnvironmentContext(reply)
         const outcome: ToolRunResult & { readonly capabilityId?: string } = await host.tools.run(
@@ -626,22 +638,24 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
             readReplyState: <T = unknown>() => readCapState(effectiveCapId) as T | undefined,
             writeReplyState: (next, opts) => writeCapState(effectiveCapId, next, opts),
             ...(currentEnv ? { environmentContext: currentEnv } : {}),
+            ...(lastTurnContext?.declaredClientNames
+              ? { declaredToolNames: lastTurnContext.declaredClientNames }
+              : {}),
+            enabledCapabilities: effectiveEnabled,
             forkMessages: () => {
               const history = lastTurnContext?.history ?? request.history
               const activeCheckpoint = findActiveCheckpoint(
                 history,
                 sessionPort.get(sessionId)?.checkpoints,
-                replyBeforeCall.blocks.length > 0 ? replyBeforeCall.id : undefined
+                replyBeforeBatch.blocks.length > 0 ? replyBeforeBatch.id : undefined
               )
               return toRequestMessages(history, lastTurnContext?.question ?? request.question, {
                 checkpoint: activeCheckpoint ?? undefined,
+                continueReply:
+                  replyBeforeBatch.blocks.length > 0 ? undefined : lastTurnContext?.continueReply,
                 environmentContext: currentEnv,
-                inProgress: replyBeforeCall.blocks.length > 0 ? replyBeforeCall : undefined,
-                includeInProgressThinking:
-                  Boolean(initial.thinking) &&
-                  (reply.provider ?? host.provider.id) === host.provider.id &&
-                  (reply.model ?? host.provider.defaultModel) ===
-                    (lastTurnContext?.model ?? initial.model ?? host.provider.defaultModel),
+                inProgress: replyBeforeBatch.blocks.length > 0 ? replyBeforeBatch : undefined,
+                includeInProgressThinking: false,
                 clientTools: lastTurnContext?.declaredClientNames ?? true,
                 providerId: host.provider.id,
                 inlineBlobs: lastTurnContext?.inlineBlobs,
@@ -839,7 +853,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
           if (calls.length > 0) {
             if (toolRound >= toolRoundLimit) {
               settledByRoundLimit = true
-              settleTurnHooks('roundLimit')
               reply = settleReply(reply, 'error', Date.now(), {
                 kind: 'protocol',
                 message: `Stopped after ${toolRoundLimit} rounds of tool calls in one reply.`,
@@ -849,7 +862,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
             toolRound += 1
             await runToolCalls(calls)
             if (controller.signal.aborted) {
-              settleTurnHooks('user')
               reply = settleReply(reply, 'stopped', Date.now())
               break
             }
@@ -887,7 +899,7 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
           const declaredClientNames = new Set(declaredTools.map((tool) => tool.name))
           const systemParts = [
             SYSTEM_PROMPT,
-            ...host.tools.instructions(declaredClientNames, 'reply'),
+            ...host.tools.instructions(declaredClientNames, 'reply', enabledCapabilities),
           ]
           const system = systemParts.join('\n\n')
           const includeInProgressThinking =
@@ -955,7 +967,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
               tokensBefore: estimatedTokens,
             })
             if (compResult.kind === 'cancelled' || controller.signal.aborted) {
-              settleTurnHooks('user')
               reply = settleReply(reply, 'stopped', Date.now())
               break
             }
@@ -985,6 +996,7 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
             tools: declaredTools,
             history: prepared.history,
             question: prepared.question,
+            continueReply: toolRound === 0 ? prepared.continueReply : undefined,
             declaredClientNames,
             inlineBlobs: prepared.inlineBlobs,
           }
@@ -1043,7 +1055,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
             if (syntheticCall) {
               if (toolRound >= toolRoundLimit) {
                 settledByRoundLimit = true
-                settleTurnHooks('roundLimit')
                 reply = settleReply(reply, 'error', Date.now(), {
                   kind: 'protocol',
                   message: `Stopped after ${toolRoundLimit} rounds of tool calls in one reply.`,
@@ -1064,7 +1075,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
         } catch (error) {
           finishTrace(error)
           if (controller.signal.aborted) {
-            settleTurnHooks('user')
             reply = settleReply(reply, 'stopped', Date.now())
             break
           }
@@ -1158,7 +1168,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
                 tokensBefore: estimatedBefore,
               })
               if (compResult.kind === 'cancelled' || controller.signal.aborted) {
-                settleTurnHooks('user')
                 reply = settleReply(reply, 'stopped', Date.now())
                 break
               }

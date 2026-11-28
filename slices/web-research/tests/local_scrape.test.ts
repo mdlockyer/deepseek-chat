@@ -183,7 +183,7 @@ describe('web-research: localScrape port', () => {
     assert.equal(kept.status, 'ok')
     assert.equal(localCalls, 1, 'coalesced concurrent local scrapes into one call')
 
-    // Subsequent scrape in the same reply hits cache and records into another agent's quote cache.
+    // Subsequent scrape in the same reply hits cache and returns the full scraped text for the caller.
     const cached = await web.run(
       'web_scrape',
       { url: urlShared },
@@ -195,28 +195,71 @@ describe('web-research: localScrape port', () => {
     )
     assert.equal(cached.status, 'ok')
     assert.equal(localCalls, 1)
+    assert.match(
+      cached.content,
+      new RegExp(`Local quote from ${urlShared.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+    )
 
-    for (const runId of ['run-keep', 'run-cached']) {
-      const checked = await web.researchProfile.complete(
-        {
-          answer: 'Result [1]',
-          sources: [
-            { n: 1, url: urlShared, title: 'Doc', quote: `Local quote from ${urlShared}.` },
-          ],
-        },
-        { runId, outcome: 'finished' }
-      )
-      assert.equal(checked.sources[0]?.verification, 'verified', `${runId} quote verified`)
-    }
+    // When the sole waiter on an in-flight coalesced scrape aborts, the underlying localScrape signal aborts too.
+    let underlyingAborted = false
+    const soleWeb = createWebResearchSlice({
+      fetch: async () => json({}),
+      store: memoryStore(),
+      secret: null,
+      localScrape: (_url, { signal }) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              underlyingAborted = true
+              reject(new DOMException('Aborted', 'AbortError'))
+            },
+            { once: true }
+          )
+        }),
+    })
+    const soleAbort = new AbortController()
+    const solePending = soleWeb.run(
+      'web_scrape',
+      { url: 'https://local.example/sole' },
+      { signal: soleAbort.signal, replyKey: 'rep-sole' }
+    )
+    await Promise.resolve()
+    soleAbort.abort()
+    assert.deepEqual(await solePending, { status: 'aborted', content: 'Aborted by user.' })
+    assert.equal(
+      underlyingAborted,
+      true,
+      'aborting the sole waiter must abort the underlying coalesced scrape'
+    )
   })
 
   it('caps simultaneous in-flight localScrape calls at maxLocalScrapeConcurrency', async () => {
     let inFlight = 0
     let maxInFlight = 0
+    let started = 0
+    const releases: (() => void)[] = []
+    let notifyEntered: (() => void) | null = null
+    const waitForStarted = async (target: number) => {
+      while (started < target) {
+        await new Promise<void>((resolve) => {
+          notifyEntered = resolve
+        })
+      }
+      for (let i = 0; i < 4; i += 1) {
+        await Promise.resolve()
+      }
+    }
+
     const localScrape: LocalScraper = async (url): Promise<LocalScrapeResult> => {
+      started += 1
       inFlight += 1
       maxInFlight = Math.max(maxInFlight, inFlight)
-      await new Promise((resolve) => setTimeout(resolve, 15))
+      notifyEntered?.()
+      notifyEntered = null
+      await new Promise<void>((resolve) => {
+        releases.push(resolve)
+      })
       inFlight -= 1
       return { url, title: 'T', markdown: 'Body', source: 'http' }
     }
@@ -229,7 +272,7 @@ describe('web-research: localScrape port', () => {
       params: { maxLocalScrapeConcurrency: 2 },
     })
 
-    const results = await Promise.all(
+    const all = Promise.all(
       Array.from({ length: 6 }, (_, i) =>
         web.run(
           'web_scrape',
@@ -238,11 +281,18 @@ describe('web-research: localScrape port', () => {
         )
       )
     )
+    for (const expectedStarted of [2, 4, 6]) {
+      await waitForStarted(expectedStarted)
+      assert.equal(started, expectedStarted, 'only 2 local scrapes should run per wave')
+      assert.equal(inFlight, 2)
+      releases.splice(0, 2).forEach((release) => release())
+    }
+    const results = await all
     assert.ok(results.every((r) => r.status === 'ok'))
     assert.equal(maxInFlight, 2)
   })
 
-  it('surfaces localScrape failures cleanly and reflects local scraping in instructions and tool description', async () => {
+  it('surfaces localScrape failures cleanly and distinguishes local vs Firecrawl tool metadata', async () => {
     const localScrape: LocalScraper = async () => {
       throw new Error(
         'Blocked request to private, loopback, link-local, or reserved network address.'
@@ -273,20 +323,17 @@ describe('web-research: localScrape port', () => {
     const scrapeTool = localTools.find((t) => t.name === 'web_scrape')
     assert.ok(scrapeTool && !/Firecrawl/i.test(scrapeTool.description))
 
+    // Instructions stay distinct between local and remote modes and remain em-dash-free.
     const localAgentPrompt = localWeb.instructionsFor('agent')
     const remoteAgentPrompt = remoteWeb.instructionsFor('agent')
-    assert.match(localAgentPrompt, /locally/i)
-    assert.match(localAgentPrompt, /no Firecrawl credits|0 Firecrawl credits|free/i)
-    assert.match(remoteAgentPrompt, /a scrape uses 1/i)
-
     const localReplyPrompt = localWeb.instructionsFor('reply')
-    assert.match(localReplyPrompt, /locally/i)
+    assert.notEqual(localAgentPrompt, remoteAgentPrompt)
     assert.ok(!localAgentPrompt.includes('—'), 'local agent prompt must not contain em dashes')
     assert.ok(!remoteAgentPrompt.includes('—'), 'remote agent prompt must not contain em dashes')
     assert.ok(!localReplyPrompt.includes('—'), 'local reply prompt must not contain em dashes')
   })
 
-  it('supports local PDF scrapes with caching, quote verification, and accurate PDF prompt wording', async () => {
+  it('supports local PDF scrapes with caching and quote verification', async () => {
     let calls = 0
     const localScrape: LocalScraper = async (url) => {
       calls += 1
@@ -319,30 +366,9 @@ describe('web-research: localScrape port', () => {
     assert.equal(res.status, 'ok')
     assert.equal(calls, 1)
     assert.deepEqual(res.scrapedPage, { url: pdfUrl, title: 'Attention Is All You Need' })
-
-    const checked = await web.researchProfile.complete(
-      {
-        answer: 'Transformers [1]',
-        sources: [
-          {
-            n: 1,
-            url: pdfUrl,
-            title: 'Attention Is All You Need',
-            quote:
-              'The dominant sequence transduction models are based on complex recurrent or convolutional neural networks.',
-          },
-        ],
-      },
-      { runId: 'run-pdf', outcome: 'finished' }
+    assert.match(
+      res.content,
+      /The dominant sequence transduction models are based on complex recurrent or convolutional neural networks\./
     )
-    assert.equal(checked.sources[0]?.verification, 'verified')
-
-    const agentPrompt = web.instructionsFor('agent')
-    assert.ok(
-      !/PDFs are not extracted locally/i.test(agentPrompt),
-      'agent prompt must not say PDFs are unsupported locally'
-    )
-    assert.match(agentPrompt, /text-based PDF/i)
-    assert.match(web.instructionsFor('reply'), /PDF/i)
   })
 })

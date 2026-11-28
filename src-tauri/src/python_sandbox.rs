@@ -1376,17 +1376,26 @@ errs
             .unwrap();
         assert_eq!(r1.error, None);
 
-        // Schedule SIGINT from another thread while the worker is stuck in a tight loop.
+        // Wait deterministically for the worker to enter the loop via a sentinel file in ws,
+        // then deliver SIGINT from another thread.
         let pgid = worker.pgid;
+        let sentinel = ws.join("loop_started");
         let handle = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(200));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !sentinel.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(sentinel.exists(), "worker did not reach loop before timeout");
             unsafe {
                 libc::kill(-pgid, libc::SIGINT);
             }
         });
 
         let r2 = worker
-            .run_cell("while True:\n    pass", Duration::from_secs(5))
+            .run_cell(
+                "open('loop_started', 'w').close()\nwhile True:\n    pass",
+                Duration::from_secs(5),
+            )
             .unwrap();
         handle.join().unwrap();
         assert!(r2.interrupted, "expected interrupted=true, got {r2:?}");
@@ -1428,36 +1437,24 @@ errs
     }
 
     #[test]
+    #[ignore = "requires numpy and pillow installed in system python3"]
     fn scientific_packages_work_inside_sandbox_when_installed() {
         let (mut worker, ws) = spawn_test_worker("sci");
 
         let code = r#"
-results = {}
-try:
-    import numpy as np
-    a = np.arange(10, dtype=np.float64)
-    results['numpy'] = float(a.sum())
-except ImportError:
-    results['numpy'] = 'not_installed'
+import numpy as np
+from PIL import Image
 
-try:
-    from PIL import Image
-    img = Image.new('RGB', (32, 32), color=(255, 0, 0))
-    show(img)
-    results['pil'] = 'ok'
-except ImportError:
-    results['pil'] = 'not_installed'
-
-results
+a = np.arange(10, dtype=np.float64)
+img = Image.new('RGB', (32, 32), color=(255, 0, 0))
+show(img)
+float(a.sum())
 "#;
         let r = worker.run_cell(code, Duration::from_secs(15)).unwrap();
         assert_eq!(r.error, None, "error: {:?}", r.error);
-        let text = r.result.as_deref().unwrap_or("");
-        assert!(text.contains("'numpy': 45.0") || text.contains("'numpy': 'not_installed'"));
-        if text.contains("'pil': 'ok'") {
-            assert_eq!(r.images.len(), 1);
-            assert!(r.images[0].starts_with("data:image/jpeg;base64,"));
-        }
+        assert_eq!(r.result.as_deref(), Some("45.0"));
+        assert_eq!(r.images.len(), 1);
+        assert!(r.images[0].starts_with("data:image/jpeg;base64,"));
 
         drop(worker);
         let _ = std::fs::remove_dir_all(ws);
@@ -1554,10 +1551,10 @@ state_var = 99
         cfg.max_rss_bytes = 96 * 1024 * 1024;
         let mut worker = SandboxedWorker::spawn(cfg).expect("worker should start");
 
-        // Allocate and touch > 96 MB of pages, then pause briefly so the 100ms watchdog catches it.
+        // Allocate and touch > 96 MB of pages, then spin until the 100ms watchdog kills it.
         let err = worker
             .run_cell(
-                "import time\nbuf = bytearray(160 * 1024 * 1024)\nfor i in range(0, len(buf), 4096): buf[i] = 1\ntime.sleep(2)",
+                "import time\nbuf = bytearray(160 * 1024 * 1024)\nfor i in range(0, len(buf), 4096): buf[i] = 1\nwhile True:\n    time.sleep(0.05)",
                 Duration::from_secs(10),
             )
             .expect_err("memory hog should be killed by RSS watchdog");

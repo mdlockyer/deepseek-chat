@@ -45,6 +45,8 @@ export type ApiReply =
       readonly cutAfterContent?: boolean
     }
   | {
+      readonly thinking?: string
+      readonly preamble?: string
       readonly calls: readonly { name: string; input: unknown }[]
       readonly dropMessageStop?: boolean
     }
@@ -62,13 +64,31 @@ const toEvents = (
   reply: Exclude<ApiReply, { errorStatus: number } | { networkError: string }>,
   callIds: () => string
 ) => {
-  const blocks =
+  const blocks: Array<{ start: Record<string, unknown>; delta: Record<string, unknown> }> =
     'text' in reply
       ? [{ start: { type: 'text', text: '' }, delta: { type: 'text_delta', text: reply.text } }]
-      : reply.calls.map((call) => ({
-          start: { type: 'tool_use', id: callIds(), name: call.name, input: {} },
-          delta: { type: 'input_json_delta', partial_json: JSON.stringify(call.input) },
-        }))
+      : [
+          ...(reply.thinking
+            ? [
+                {
+                  start: { type: 'thinking', thinking: '' },
+                  delta: { type: 'thinking_delta', thinking: reply.thinking },
+                },
+              ]
+            : []),
+          ...(reply.preamble
+            ? [
+                {
+                  start: { type: 'text', text: '' },
+                  delta: { type: 'text_delta', text: reply.preamble },
+                },
+              ]
+            : []),
+          ...reply.calls.map((call) => ({
+            start: { type: 'tool_use', id: callIds(), name: call.name, input: {} },
+            delta: { type: 'input_json_delta', partial_json: JSON.stringify(call.input) },
+          })),
+        ]
   const start = {
     type: 'message_start',
     message: { id: 'm', role: 'assistant', content: [], usage },

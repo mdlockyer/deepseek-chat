@@ -16,10 +16,12 @@ import styles from './Sider.module.css'
 export const SiderToolbar = ({
   siderMode,
   exiting = false,
+  resizing = false,
   onSetCollapsed,
 }: {
   siderMode: 'collapsed' | 'expanded'
   exiting?: boolean
+  resizing?: boolean
   onSetCollapsed?: (collapsed: boolean) => void
 }) => {
   const t = useTranslate()
@@ -54,6 +56,7 @@ export const SiderToolbar = ({
         styles.toolbar,
         expanded && styles.toolbarExpanded,
         moving && styles.toolbarMoving,
+        resizing && styles.toolbarResizing,
         exiting && styles.toolbarExiting
       )}
       data-tauri-drag-region="deep"

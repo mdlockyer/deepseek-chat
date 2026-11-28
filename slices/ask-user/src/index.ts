@@ -11,7 +11,7 @@ import {
 } from './askUser.js'
 import { askUserPresenter, serializeAskForArchive } from './presenter.js'
 
-export { ASK_USER_TOOL_NAME, type AskActionMeta }
+export type { AskActionMeta }
 
 export type AskUserSliceDeps = {
   readonly log: EventLog

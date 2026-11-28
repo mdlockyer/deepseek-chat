@@ -1,5 +1,5 @@
 import type { Locale } from '@deepseek-chat/spine/i18n'
-import type { AudioContextLike, VoiceAudio } from './audio.js'
+import type { PcmPlaybackSink, VoiceAudio } from './audio.js'
 import { voiceMessages } from './messages.js'
 import { SpeechApiError, TTS_SAMPLE_RATE, type SpeechApi, type TtsVoice } from './speechApi.js'
 
@@ -57,7 +57,7 @@ export const createReadAloud = (deps: {
   voice: () => TtsVoice
 }) => {
   let state: ReadAloudState = { status: 'idle' }
-  let current: { controller: AbortController; context: AudioContextLike } | null = null
+  let current: { controller: AbortController; player: PcmPlaybackSink } | null = null
   const listeners = new Set<() => void>()
 
   const setState = (next: ReadAloudState) => {
@@ -71,7 +71,7 @@ export const createReadAloud = (deps: {
     if (current?.controller !== controller) {
       return
     }
-    void current.context.close()
+    void current.player.close()
     current = null
     setState({ status: 'idle' })
   }
@@ -100,8 +100,8 @@ export const createReadAloud = (deps: {
       return
     }
     const controller = new AbortController()
-    const context = deps.audio.createContext(TTS_SAMPLE_RATE)
-    current = { controller, context }
+    const player = deps.audio.createPlayer(TTS_SAMPLE_RATE)
+    current = { controller, player }
     setState({ status: 'loading', messageId })
     // 音色在开始朗读时读取，设置中切换后下一次朗读生效
     const apiKey = deps.apiKey()
@@ -109,13 +109,13 @@ export const createReadAloud = (deps: {
 
     void (async () => {
       let nextTime = 0
-      let lastSource: AudioBufferSourceNode | null = null
+      let scheduledChunks = 0
       /** 最后排程的那段已播完（按顺序排程，它播完即全部播完） */
       let lastEnded = false
       let streamDone = false
       // 流结束与最后一段播完先后不定，两者都发生后才结束朗读
       const finishIfDone = () => {
-        if (streamDone && (lastSource === null || lastEnded)) {
+        if (streamDone && (scheduledChunks === 0 || lastEnded)) {
           finish(controller)
         }
       }
@@ -137,23 +137,20 @@ export const createReadAloud = (deps: {
           if (samples.length === 0) {
             continue
           }
-          const buffer = context.createBuffer(1, samples.length, TTS_SAMPLE_RATE)
-          buffer.copyToChannel(samples, 0)
-          const source = context.createBufferSource()
-          source.buffer = buffer
-          source.connect(context.destination)
           // 网络慢于播放时从当前时间续上，不补播过去的时间
-          nextTime = Math.max(nextTime, context.currentTime + (lastSource ? 0 : START_DELAY))
-          source.start(nextTime)
-          nextTime += buffer.duration
-          lastSource = source
+          nextTime = Math.max(
+            nextTime,
+            player.currentTime + (scheduledChunks > 0 ? 0 : START_DELAY)
+          )
+          const chunkId = ++scheduledChunks
           lastEnded = false
-          source.onended = () => {
-            if (lastSource === source) {
+          const duration = player.schedule(samples, nextTime, () => {
+            if (scheduledChunks === chunkId) {
               lastEnded = true
               finishIfDone()
             }
-          }
+          })
+          nextTime += duration
           if (state.status === 'loading' && current?.controller === controller) {
             setState({ status: 'playing', messageId })
           }

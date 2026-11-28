@@ -97,10 +97,10 @@ const SettingsContent = ({
   const t = useTranslate()
   const isMobile = useIsMobile()
   const { platform, slices } = useAppRuntime()
-  const { account, browser, preferences, python, voice, webResearch } = slices
+  const { account, browser, preferences, python, subagents, voice, webResearch } = slices
 
   const hasGeneral = Boolean(
-    preferences || voice || (platform === 'desktop' && (browser || python))
+    preferences || voice || subagents || (platform === 'desktop' && (browser || python))
   )
   const availableSections: { value: SettingsSection; label: TranslationKey; icon: ReactNode }[] = [
     ...(hasGeneral
@@ -184,6 +184,7 @@ const SettingsContent = ({
           ) : null}
           {voice ? <voice.VoiceSetting /> : null}
           {preferences ? <preferences.LocationSetting /> : null}
+          {subagents ? <subagents.SubagentsSetting /> : null}
           {platform === 'desktop' ? (
             <>
               {browser ? <browser.LocalhostSetting /> : null}

@@ -8,7 +8,7 @@
   .sider {
     position: relative;
     flex-shrink: 0;
-    width: 261px;
+    width: var(--sider-width, 261px);
     height: 100%;
     background-color: var(--ui-surface-sunken);
     overflow: hidden;
@@ -17,6 +17,10 @@
     transition:
       width var(--ui-duration-panel) var(--ui-ease-panel),
       visibility 0s;
+  }
+
+  .siderResizing {
+    transition: none;
   }
 
   .sider::after {
@@ -30,13 +34,13 @@
     pointer-events: none;
   }
 
-  /* 内部容器保持展开时的完整宽度（261px = 12 左内边距 + 236 内容 + 13 右内边距含 1px 边线）：
+  /* 内部容器保持展开时的完整宽度（默认 261px = 12 左内边距 + 236 内容 + 13 右内边距含 1px 边线）：
      开合过程中只做裁切而不发生任何水平位移。内容不淡入淡出：移动的面板边缘把它露出或盖住 */
   .siderInner {
     display: flex;
     flex-direction: column;
     box-sizing: border-box;
-    width: 261px;
+    width: var(--sider-width, 261px);
     height: 100%;
     padding: 0 calc(var(--ui-space-3) + 1px) 0 var(--ui-space-3);
   }
@@ -105,7 +109,13 @@
 
   .newChatIcon {
     display: flex;
-    margin-right: var(--ui-space-1-5);
+    margin-right: var(--ui-space-2);
+    transform: translateY(-0.5px);
+
+    > svg {
+      width: 15px;
+      height: 15px;
+    }
   }
 
   .listWrap {
@@ -207,7 +217,9 @@
    * duration as the sidebar width in each direction (280ms opening, 220ms closing).
    */
   .toolbar {
-    --toolbar-expanded-x: 210px; /* 214px toggle position - 4px pill padding */
+    --toolbar-expanded-x: calc(
+      var(--sider-width, 261px) - 51px
+    ); /* right padding 13 + button 34 + pill padding 4 */
     position: absolute;
     top: 0;
     left: 0;
@@ -227,6 +239,10 @@
     transition-duration: var(--ui-duration-panel);
   }
 
+  .toolbarResizing {
+    transition: none;
+  }
+
   /* Paint the buttons above the pill surface (the tooltip wrapper uses display: contents). */
   .toolbar button {
     position: relative;
@@ -239,9 +255,15 @@
     inset: calc((var(--ui-panel-header-height) - var(--ui-control-lg)) / 2) 0;
     border-radius: var(--ui-radius-pill);
     background: var(--ui-surface-overlay);
-    box-shadow: var(--ui-elevation-2);
+    box-shadow: var(--ui-elevation-1);
     pointer-events: none;
-    transition: opacity var(--ui-duration-panel-close) var(--ui-ease-panel);
+    transition:
+      opacity var(--ui-duration-panel-close) var(--ui-ease-panel),
+      box-shadow var(--ui-duration-slow) ease;
+  }
+
+  .toolbar:not(.toolbarExpanded):hover::before {
+    box-shadow: var(--ui-elevation-2);
   }
 
   .toolbarExpanded::before {

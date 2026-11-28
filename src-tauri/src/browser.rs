@@ -233,7 +233,7 @@ fn is_valid_tab_id(tab_id: &str) -> bool {
 fn normalize_ip_host(host: &str) -> String {
     let trimmed = host.trim_matches(['[', ']']);
     let without_zone = trimmed.split('%').next().unwrap_or(trimmed);
-    without_zone.to_ascii_lowercase()
+    without_zone.trim_end_matches('.').to_ascii_lowercase()
 }
 
 fn is_link_local_v4(v4: std::net::Ipv4Addr) -> bool {
@@ -247,6 +247,13 @@ fn is_private_or_loopback_v4(v4: std::net::Ipv4Addr) -> bool {
 
 fn is_link_local_or_metadata(host: &str) -> bool {
     let normalized = normalize_ip_host(host);
+    if normalized == "metadata.google.internal"
+        || normalized.ends_with(".metadata.google.internal")
+        || normalized == "metadata.goog"
+        || normalized.ends_with(".metadata.goog")
+    {
+        return true;
+    }
     if let Ok(ip) = normalized.parse::<IpAddr>() {
         return match ip {
             IpAddr::V4(v4) => is_link_local_v4(v4),
@@ -1211,6 +1218,14 @@ pub async fn browser_eval_js(
     platform_eval_js(&tab_wv, script, isolated_world, Duration::from_millis(ms)).await
 }
 
+fn check_snapshot_access(url: &Url, is_model: bool, allow_localhost: bool) -> Result<(), String> {
+    if is_model {
+        ensure_model_access_allowed(url, allow_localhost)
+    } else {
+        Ok(())
+    }
+}
+
 #[tauri::command]
 pub async fn browser_take_snapshot(
     app: AppHandle,
@@ -1218,9 +1233,17 @@ pub async fn browser_take_snapshot(
     state: tauri::State<'_, BrowserState>,
     tab_id: String,
     max_width: Option<f64>,
+    is_model: Option<bool>,
 ) -> Result<BrowserSnapshotResult, String> {
     ensure_main_webview(&webview)?;
     let tab_wv = get_tab_webview(&app, &state, &tab_id)?;
+    if is_model.unwrap_or(false) {
+        let allow_localhost = state.allow_localhost.load(Ordering::Relaxed);
+        let current_url = tab_wv
+            .url()
+            .map_err(|e| format!("Failed to inspect tab URL before snapshot: {e}"))?;
+        check_snapshot_access(&current_url, true, allow_localhost)?;
+    }
     platform_take_snapshot(&tab_wv, max_width.unwrap_or(1280.0)).await
 }
 
@@ -1269,52 +1292,75 @@ mod tests {
         assert!(validate_browser_url("file:///etc/passwd", true, false, true).is_err());
         assert!(validate_browser_url("tauri://localhost", true, false, true).is_err());
         assert!(validate_browser_url("javascript:alert(1)", true, false, true).is_err());
-        // Link-local metadata is always blocked (IPv4, bracketed IPv6, IPv4-mapped IPv6)
+        // Link-local & cloud metadata are always blocked (IPv4, IPv6, mapped IPv6, GCP metadata hosts)
         assert!(validate_browser_url("http://169.254.169.254/latest", false, false, true).is_err());
         assert!(validate_browser_url("http://[fe80::1]/", false, false, true).is_err());
         assert!(
             validate_browser_url("http://[::ffff:169.254.169.254]/latest", false, false, true)
                 .is_err()
         );
+        for meta in [
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata.google.internal./computeMetadata/v1/",
+            "http://sub.metadata.google.internal/",
+            "http://metadata.goog/computeMetadata/v1/",
+        ] {
+            assert!(
+                validate_browser_url(meta, false, false, true).is_err(),
+                "user nav to metadata host must be blocked: {meta}"
+            );
+            assert!(
+                validate_browser_url(meta, false, true, true).is_err(),
+                "model nav to metadata host must be blocked: {meta}"
+            );
+            let parsed = Url::parse(meta).unwrap();
+            assert!(!is_allowed_navigation(&parsed));
+            assert!(ensure_model_access_allowed(&parsed, true).is_err());
+        }
         assert!(!is_allowed_navigation(
             &Url::parse("http://[fe80::1]/").unwrap()
         ));
         assert!(!is_allowed_navigation(
             &Url::parse("http://[::ffff:169.254.169.254]/latest").unwrap()
         ));
-        // Model-initiated loopback/private is blocked unless allow_localhost=true
+        // Model-initiated loopback/private is blocked unless allow_localhost=true (including FQDN trailing dots)
         assert!(validate_browser_url("http://127.0.0.1:8080", false, true, false).is_err());
         assert!(
             validate_browser_url("http://[::ffff:127.0.0.1]:8080/", false, true, false).is_err()
         );
         assert!(validate_browser_url("http://[::ffff:10.0.0.1]/", false, true, false).is_err());
         assert!(validate_browser_url("http://localhost:3000", false, true, false).is_err());
+        assert!(validate_browser_url("http://localhost./", false, true, false).is_err());
+        assert!(validate_browser_url("http://localhost.:3000/", false, true, false).is_err());
+        assert!(validate_browser_url("http://foo.localhost./", false, true, false).is_err());
         assert!(validate_browser_url("http://localhost:3000", false, true, true).is_ok());
+        assert!(validate_browser_url("http://localhost./", false, true, true).is_ok());
         // User-initiated localhost is allowed
         assert!(validate_browser_url("http://localhost:3000", false, false, false).is_ok());
 
         // Redirects to private/loopback are blocked unless allow_localhost or user-initiated private tab
         let local_url = Url::parse("http://127.0.0.1:8080/secret").unwrap();
+        let trailing_dot_local = Url::parse("http://localhost./secret").unwrap();
+        let metadata_url = Url::parse("http://metadata.google.internal/computeMetadata/v1/").unwrap();
+        let public_url = Url::parse("https://example.com").unwrap();
         assert!(!is_allowed_navigation_for_tab(&local_url, false, false));
+        assert!(!is_allowed_navigation_for_tab(&trailing_dot_local, false, false));
         assert!(is_allowed_navigation_for_tab(&local_url, false, true));
         assert!(is_allowed_navigation_for_tab(&local_url, true, false));
 
-        // Model script/snapshot access to private/loopback pages requires allow_localhost
+        // Model script/snapshot access to private/loopback pages requires allow_localhost;
+        // user overlay snapshots (is_model=false) remain allowed on localhost.
         assert!(ensure_model_access_allowed(&local_url, false).is_err());
+        assert!(ensure_model_access_allowed(&trailing_dot_local, false).is_err());
         assert!(ensure_model_access_allowed(&local_url, true).is_ok());
-        assert!(
-            ensure_model_access_allowed(&Url::parse("https://example.com").unwrap(), false).is_ok()
-        );
-    }
+        assert!(ensure_model_access_allowed(&public_url, false).is_ok());
 
-    #[test]
-    fn sets_safari_user_agent_on_apple_and_linux_webkits() {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            let ua = BROWSER_USER_AGENT.expect("expected user agent on macOS/Linux");
-            assert!(ua.contains("Version/"));
-            assert!(ua.contains("Safari/"));
-        }
+        assert!(check_snapshot_access(&local_url, true, false).is_err());
+        assert!(check_snapshot_access(&trailing_dot_local, true, false).is_err());
+        assert!(check_snapshot_access(&local_url, true, true).is_ok());
+        assert!(check_snapshot_access(&local_url, false, false).is_ok());
+        assert!(check_snapshot_access(&metadata_url, true, true).is_err());
+        assert!(check_snapshot_access(&public_url, true, false).is_ok());
     }
 
     #[test]

@@ -10,9 +10,7 @@
     align-items: center;
     min-height: 0;
     box-sizing: border-box;
-    /* Centred in the space beside the transcript minimap's column, like the composer. */
-    padding: 0 calc(var(--message-list-padding-horizontal) + var(--transcript-rail, 0px)) 0
-      var(--message-list-padding-horizontal);
+    padding: 0 var(--message-list-padding-horizontal);
   }
 
   .above {
@@ -37,14 +35,14 @@
     gap: var(--ui-space-2);
     box-sizing: border-box;
     height: var(--ui-panel-header-height);
-    padding: 0 var(--ui-space-3-5) 0 var(--ui-space-8);
+    padding: 0 var(--ui-space-3-5) 0 var(--ui-space-5);
     /* 侧边栏开合时品牌与面板同步滑动，而不是跳位 */
     transition: padding-left var(--ui-duration-panel) var(--ui-ease-panel);
   }
 
-  /* 零会话隐藏侧边栏时：桌面端让开交通灯（96px），网页端保持常规左距（30px） */
+  /* 零会话隐藏侧边栏时：桌面端让开交通灯（96px），网页端保持常规左距（20px） */
   .withAbsentSider {
-    padding-left: var(--absent-brand-left, var(--ui-space-8));
+    padding-left: var(--absent-brand-left, var(--ui-space-5));
   }
 
   /* 侧边栏收起时让开交通灯与左上角按钮组：桌面端 192px、网页端 110px，与 SessionView 标题同位置。
@@ -95,6 +93,7 @@
     font: var(--ui-type-display);
     letter-spacing: var(--ui-tracking-tight);
     text-align: center;
+    text-wrap: balance;
     color: var(--ui-text-primary);
   }
 

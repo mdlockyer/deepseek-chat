@@ -146,6 +146,11 @@ const abortedResult = (text: string, durationMs = 0): PythonRunResult => ({
   durationMs,
 })
 
+type PendingRestartNotice =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'any' }
+  | { readonly kind: 'session'; readonly sessionId: string }
+
 export const createKernel = (deps: KernelDeps) => {
   const { native, now, params } = deps
 
@@ -155,10 +160,22 @@ export const createKernel = (deps: KernelDeps) => {
   let ownerSessionId: string | null = null
   /** 当前会话已同步到桌面端只读 uploads/ 的附件 ID */
   const syncedUploads = new Set<string>()
-  /** 上一次调用被终止导致内核重启，下次结果前附加提示 */
-  let restartNotice = false
+  /** 上一次调用被终止导致内核重启，仅对原会话的下一次结果附加提示（SPEC Invariants 3-4） */
+  let pendingNotice: PendingRestartNotice = { kind: 'none' }
   /** 主线程串行队列，避免多会话并发调用时状态互相覆盖 */
   let runQueue: Promise<void> = Promise.resolve()
+
+  const noticeFor = (sessionId: string | undefined): PendingRestartNotice =>
+    sessionId !== undefined ? { kind: 'session', sessionId } : { kind: 'any' }
+
+  const consumeNotice = (sessionId: string | undefined): boolean => {
+    const matched =
+      pendingNotice.kind === 'any' ||
+      (pendingNotice.kind === 'session' &&
+        (sessionId === undefined || pendingNotice.sessionId === sessionId))
+    pendingNotice = { kind: 'none' }
+    return matched
+  }
 
   const getWorker = () => {
     if (!worker) {
@@ -174,9 +191,9 @@ export const createKernel = (deps: KernelDeps) => {
     if (native) {
       void native.reset()
       if (ownerSessionId !== null) {
-        restartNotice = notify
+        pendingNotice = notify ? noticeFor(ownerSessionId) : { kind: 'none' }
       } else if (!notify) {
-        restartNotice = false
+        pendingNotice = { kind: 'none' }
       }
       ownerSessionId = null
       return
@@ -184,11 +201,20 @@ export const createKernel = (deps: KernelDeps) => {
     if (worker) {
       worker.terminate()
       worker = null
-      restartNotice = notify
+      pendingNotice = notify ? noticeFor(ownerSessionId ?? undefined) : { kind: 'none' }
     } else if (!notify) {
-      restartNotice = false
+      pendingNotice = { kind: 'none' }
     }
     ownerSessionId = null
+  }
+
+  const clearSession = (sessionId: string) => {
+    if (
+      ownerSessionId === sessionId ||
+      (pendingNotice.kind === 'session' && pendingNotice.sessionId === sessionId)
+    ) {
+      reset(false)
+    }
   }
 
   const truncate = (text: string) =>
@@ -264,15 +290,14 @@ export const createKernel = (deps: KernelDeps) => {
       return abortedResult('Interrupted.')
     }
     if (sessionId !== undefined && ownerSessionId !== null && ownerSessionId !== sessionId) {
-      restartNotice = false
+      pendingNotice = { kind: 'none' }
       syncedUploads.clear()
     }
     if (sessionId !== undefined) {
       ownerSessionId = sessionId
     }
     const startedAt = now()
-    const notice = restartNotice
-    restartNotice = false
+    const notice = consumeNotice(sessionId)
     const prefix = (text: string) => (notice ? `${RESTART_NOTICE}\n\n${text}` : text)
 
     let aborted = false
@@ -298,7 +323,7 @@ export const createKernel = (deps: KernelDeps) => {
 
       if (aborted || response.interrupted) {
         if (response.restarted) {
-          restartNotice = true
+          pendingNotice = noticeFor(sessionId)
           return abortedResult(
             'Interrupted by the user; the kernel was restarted.',
             now() - startedAt
@@ -323,7 +348,7 @@ export const createKernel = (deps: KernelDeps) => {
       }
 
       if (response.restarted) {
-        restartNotice = true
+        pendingNotice = noticeFor(sessionId)
         return {
           status: 'error',
           text: prefix(
@@ -377,12 +402,11 @@ export const createKernel = (deps: KernelDeps) => {
     if (sessionId !== undefined && ownerSessionId !== null && ownerSessionId !== sessionId) {
       reset(false)
     }
+    const startedAt = now()
+    const notice = consumeNotice(sessionId)
     if (sessionId !== undefined) {
       ownerSessionId = sessionId
     }
-    const startedAt = now()
-    const notice = restartNotice
-    restartNotice = false
     const prefix = (text: string) => (notice ? `${RESTART_NOTICE}\n\n${text}` : text)
     const id = nextId++
     const target = getWorker()
@@ -495,6 +519,7 @@ export const createKernel = (deps: KernelDeps) => {
   return {
     run,
     reset,
+    clearSession,
     ownerSessionId: () => ownerSessionId,
   }
 }

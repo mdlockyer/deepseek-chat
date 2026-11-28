@@ -72,7 +72,10 @@ const S4_BANNED_IN_CONVERSATIONS = [
   'subagentRuntime',
 ]
 const S4_REGEX = new RegExp(`\\b(?:${S4_BANNED_IN_CONVERSATIONS.join('|')})\\b`, 'g')
-const S5_ALLOWED_APP_STORAGE_KEYS = new Set(['chat-demo:browser-panel-width'])
+const S5_ALLOWED_APP_STORAGE_KEYS = new Set([
+  'chat-demo:browser-panel-width',
+  'chat-demo:sider-width',
+])
 
 const errors = []
 const fail = (kind, message) => errors.push(`[${kind}] ${message}`)
@@ -239,7 +242,44 @@ const rootRefSet = new Set(
 )
 const prodTsconfigPath = path.join(root, 'tsconfig.prod.json')
 
-const checkPackageTsconfigs = (kind, name, dir, workspaceProdDeps) => {
+/** Returns true when every code file under `srcDir` exports only TypeScript types (zero runtime values). */
+const isPureTypeSrc = (srcDir) => {
+  const files = listSourceFiles(srcDir).filter((file) => CODE_EXT.test(file))
+  if (files.length === 0) {
+    return false
+  }
+  for (const file of files) {
+    const stripped = fs
+      .readFileSync(file, 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/[^\n]*/g, '')
+    if (
+      /\bexport\s+(?:default|const|let|var|function|async\s+function|class|abstract\s+class|enum|\*)\b/.test(
+        stripped
+      )
+    ) {
+      return false
+    }
+    for (const match of stripped.matchAll(/\bexport\s+\{([^}]*)\}/g)) {
+      const items = match[1]
+        .split(',')
+        .map((part) => part.trim())
+        .filter(Boolean)
+      if (items.some((item) => !/^type\s+/.test(item))) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+const checkPackageTsconfigs = (
+  kind,
+  name,
+  dir,
+  workspaceProdDeps,
+  { requireTests = true } = {}
+) => {
   const prodCfgPath = path.join(dir, 'tsconfig.json')
   const testCfgPath = path.join(dir, 'tsconfig.test.json')
 
@@ -247,7 +287,7 @@ const checkPackageTsconfigs = (kind, name, dir, workspaceProdDeps) => {
     fail('TSCONFIG', `${kind} "${name}" is missing tsconfig.json`)
     return
   }
-  if (!fs.existsSync(testCfgPath)) {
+  if (requireTests && !fs.existsSync(testCfgPath)) {
     fail('TSCONFIG', `${kind} "${name}" is missing tsconfig.test.json`)
   }
   if (!rootRefSet.has(prodCfgPath)) {
@@ -560,17 +600,18 @@ for (const file of listSourceFiles(spineDir)) {
 // 2. Libraries: anatomy, manifest, tsconfig, relative/test boundaries, domain-free spine usage.
 for (const [name, dir] of libDirs) {
   const expectedPkg = `${LIB_PKG_PREFIX}${name}`
+  const pureTypeContract = CONTRACT_LIBS.has(name) && isPureTypeSrc(path.join(dir, 'src'))
   if (LIBS_REQUIRING_SPEC.has(name) && !fs.existsSync(path.join(dir, 'SPEC.md'))) {
     fail('ANATOMY', `library "${name}" is missing SPEC.md`)
   }
   if (!['index.ts', 'index.tsx'].some((entry) => fs.existsSync(path.join(dir, 'src', entry)))) {
     fail('ANATOMY', `library "${name}" is missing src/index.ts(x)`)
   }
-  if (!fs.existsSync(path.join(dir, 'tests'))) {
+  if (!pureTypeContract && !fs.existsSync(path.join(dir, 'tests'))) {
     fail('ANATOMY', `library "${name}" is missing tests/`)
   }
   const wsProdDeps = checkManifest('library', name, dir, expectedPkg)
-  checkPackageTsconfigs('library', name, dir, wsProdDeps)
+  checkPackageTsconfigs('library', name, dir, wsProdDeps, { requireTests: !pureTypeContract })
 
   for (const file of listSourceFiles(dir)) {
     const imports = extractImports(file)
@@ -668,7 +709,9 @@ for (const [name, dir] of sliceDirs) {
 // 4. Dev-only test-support package: manifest, tsconfig, relative boundaries.
 if (fs.existsSync(testSupportDir)) {
   const wsProdDeps = checkManifest('test-support', 'test-support', testSupportDir, TEST_SUPPORT_PKG)
-  checkPackageTsconfigs('test-support', 'test-support', testSupportDir, wsProdDeps)
+  checkPackageTsconfigs('test-support', 'test-support', testSupportDir, wsProdDeps, {
+    requireTests: false,
+  })
   for (const file of listSourceFiles(testSupportDir)) {
     checkRelativeBoundaries(
       'test-support',
@@ -799,6 +842,76 @@ for (const fact of factDefinitions) {
       'ORPHAN-FACT',
       `Spine fact "${fact.name}" (${fact.file}) is only referenced by ${users.length} prod package(s) [${users.join(', ')}]; facts belong in spine/facts only when >= 2 packages communicate`
     )
+  }
+}
+
+// 7. Strict slice entrypoint hygiene: every runtime value exported from slices/<name>/src/index.ts(x)
+//    must have at least one external production consumer (bans test-only internal exports).
+const extractValueExports = (source) => {
+  const stripped = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+  const names = new Set()
+  for (const match of stripped.matchAll(
+    /\bexport\s+(?:const|let|var|function|async\s+function|class|abstract\s+class|enum)\s+([A-Za-z_$][\w$]*)\b/g
+  )) {
+    names.add(match[1])
+  }
+  for (const match of stripped.matchAll(/\bexport\s+\{([^}]*)\}/g)) {
+    for (const part of match[1].split(',')) {
+      const cleaned = part.trim()
+      if (!cleaned || /^type\s+/.test(cleaned)) {
+        continue
+      }
+      const exported = cleaned
+        .split(/\s+as\s+/)
+        .at(-1)
+        ?.trim()
+      if (exported) {
+        names.add(exported)
+      }
+    }
+  }
+  return [...names]
+}
+
+for (const [name, dir] of sliceDirs) {
+  const entryPath = ['index.ts', 'index.tsx']
+    .map((entry) => path.join(dir, 'src', entry))
+    .find((candidate) => fs.existsSync(candidate))
+  if (!entryPath) {
+    continue
+  }
+  const pkgName = `${SLICE_PKG_PREFIX}${name}`
+  const escapedPkg = pkgName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const importRe = new RegExp(
+    `\\bimport\\s+(?!type\\s)\\{([^}]+)\\}\\s+from\\s+['"]${escapedPkg}['"]`,
+    'g'
+  )
+  const importedByProd = new Set()
+  for (const { unit, text } of unitBodies) {
+    if (unit === `slice:${name}`) {
+      continue
+    }
+    const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+    for (const match of stripped.matchAll(importRe)) {
+      for (const part of match[1].split(',')) {
+        const cleaned = part.trim()
+        if (!cleaned || /^type\s+/.test(cleaned)) {
+          continue
+        }
+        const orig = cleaned.split(/\s+as\s+/)[0]?.trim()
+        if (orig) {
+          importedByProd.add(orig)
+        }
+      }
+    }
+  }
+  for (const sym of extractValueExports(fs.readFileSync(entryPath, 'utf8'))) {
+    if (!importedByProd.has(sym)) {
+      fail(
+        'ENTRY-HYGIENE',
+        `slice "${name}" entrypoint ${rel(entryPath)} exports value "${sym}" with zero production consumers outside the slice; never export internals for tests`
+      )
+    }
   }
 }
 

@@ -1,6 +1,7 @@
 import type { ClientTool, MessageParam, ModelProvider } from '@deepseek-chat/lib-agent'
 import {
   withSummaryParam,
+  type AgentProfileSpec,
   type CitedSourceMeta,
   type ToolCallRecord,
   type ToolRunContext,
@@ -9,7 +10,12 @@ import {
 import { createMessageBoard, formatBoardDigest } from './board.js'
 import { assignChildCitations } from './citations.js'
 import { runAgent, type AgentOutcome, type RunAgentInput } from './runAgent.js'
-import { POST_TOOL_NAME, buildSubagentOrientation, createChildPostTool } from './tools.js'
+import {
+  POST_TOOL_NAME,
+  SUBAGENT_TOOL_NAME,
+  buildSubagentOrientation,
+  createChildPostTool,
+} from './tools.js'
 import type {
   AgentRun,
   AgentRunResult,
@@ -23,7 +29,7 @@ import type {
 } from './types.js'
 
 type StopReason = Extract<AgentRunState, { status: 'stopped' }>['reason']
-const STOP_REASONS: readonly StopReason[] = ['user', 'interrupted', 'roundLimit']
+const STOP_REASONS: readonly StopReason[] = ['user', 'lead', 'interrupted', 'roundLimit']
 
 const stopReasonOf = (signal: AbortSignal): StopReason =>
   STOP_REASONS.find((reason) => reason === signal.reason) ?? 'user'
@@ -34,14 +40,30 @@ type ManagedRun = {
   reportedToLead: boolean
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+
+const trimString = (value: unknown): string => (typeof value === 'string' ? value.trim() : '')
+
 const getSummary = (input: unknown): string | undefined => {
-  if (input && typeof input === 'object' && 'summary' in input) {
-    const val = (input as { summary?: unknown }).summary
-    if (typeof val === 'string' && val.trim()) {
-      return val.replace(/\s+/g, ' ').trim()
-    }
+  if (isRecord(input) && typeof input.summary === 'string' && input.summary.trim()) {
+    return input.summary.replace(/\s+/g, ' ').trim()
   }
   return undefined
+}
+
+const getTaskPreview = (input: unknown, fallbackMessage: string): string | undefined => {
+  if (isRecord(input)) {
+    const raw = trimString(input.task) || trimString(input.objective)
+    if (raw) {
+      return raw.length > 360 ? `${raw.slice(0, 359)}…` : raw
+    }
+  }
+  const clean = fallbackMessage.replace(/\s+/g, ' ').trim()
+  if (!clean) {
+    return undefined
+  }
+  return clean.length > 360 ? `${clean.slice(0, 359)}…` : clean
 }
 
 const trimChildBlocks = (blocks: readonly ChildBlock[], maxChars: number): ChildBlock[] =>
@@ -55,7 +77,6 @@ const trimChildBlocks = (blocks: readonly ChildBlock[], maxChars: number): Child
     }
   })
 
-const resultHeading = (runId: string) => `### Subagent ${runId} (`
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 const lastTextBlock = (blocks: readonly ChildBlock[]): string => {
@@ -88,12 +109,105 @@ const appendTaskToFork = (prefix: readonly MessageParam[], taskMessage: string):
   return [...copy, { role: 'user', content: taskMessage }]
 }
 
+const GENERAL_EFFORT_LIMITS: Record<
+  'quick' | 'standard' | 'thorough',
+  { readonly maxRounds: number; readonly maxToolCalls: number }
+> = {
+  quick: { maxRounds: 4, maxToolCalls: 6 },
+  standard: { maxRounds: 8, maxToolCalls: 12 },
+  thorough: { maxRounds: 12, maxToolCalls: 16 },
+}
+
+const GENERAL_ROLE_PROMPT = [
+  'Stay strictly inside your assigned task and boundaries. If you notice an important issue outside your scope, note it in one short line at the end rather than chasing it.',
+  'Be direct and evidence-based. Quote exact filenames, headings, numbers, or links when referencing material you read, and state plainly anything you could not verify.',
+].join('\n\n')
+
+const parseRequestedTools = (raw: unknown): 'all' | 'none' | readonly string[] | undefined => {
+  if (raw === undefined || raw === null) {
+    return undefined
+  }
+  if (raw === 'none') {
+    return 'none'
+  }
+  if (raw === 'all') {
+    return 'all'
+  }
+  if (Array.isArray(raw)) {
+    const names = raw
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map((item) => item.trim())
+    return names.length === 0 ? 'none' : names
+  }
+  return undefined
+}
+
+const createGeneralProfile = (): AgentProfileSpec => ({
+  id: 'general',
+  label: 'Subagent',
+  thinking: true,
+  system: GENERAL_ROLE_PROMPT,
+  tools: 'all',
+  context: 'clean',
+  finishMode: 'text',
+  limits: GENERAL_EFFORT_LIMITS.standard,
+  task: (input) => {
+    if (!isRecord(input)) {
+      return { kind: 'invalid', reason: 'Expected an object with "title" and "task".' }
+    }
+    const task = trimString(input.task) || trimString(input.objective)
+    if (!task) {
+      return {
+        kind: 'invalid',
+        reason: 'Missing or blank "task": describe clearly what this subagent should accomplish.',
+      }
+    }
+    const title = trimString(input.title) || undefined
+    const boundaries = trimString(input.boundaries)
+    const context: 'clean' | 'fork' = input.context === 'fork' ? 'fork' : 'clean'
+    const requestedTools = parseRequestedTools(input.tools)
+    const effort: 'quick' | 'standard' | 'thorough' =
+      input.effort === 'quick' || input.effort === 'thorough' ? input.effort : 'standard'
+    const limits =
+      requestedTools === 'none' ? { maxRounds: 2, maxToolCalls: 0 } : GENERAL_EFFORT_LIMITS[effort]
+
+    const parts = [
+      title ? `Task: ${title}` : 'Here is your assigned subtask.',
+      `**Objective:** ${task}`,
+      ...(boundaries
+        ? [`**Out of scope** (covered by the lead or other subagents): ${boundaries}`]
+        : []),
+    ]
+    return {
+      kind: 'ok',
+      ...(title ? { title } : {}),
+      message: parts.join('\n\n'),
+      context,
+      ...(requestedTools !== undefined ? { tools: requestedTools } : {}),
+      limits,
+    }
+  },
+  complete: async (output) => {
+    const text =
+      typeof output === 'string' && output.trim()
+        ? output.trim()
+        : isRecord(output) && typeof output.answer === 'string' && output.answer.trim()
+          ? output.answer.trim()
+          : 'No findings were returned before the run ended.'
+    return { content: text, sources: [] }
+  },
+})
+
+const GENERAL_PROFILE = createGeneralProfile()
+
 export type ReplySubagentRuntime = {
   readonly snapshot: () => SubagentsReplyState
   readonly hasRunning: () => boolean
   readonly runningCount: () => number
   readonly spawn: (call: ToolCallRecord, ctx: ToolRunContext) => ToolRunResult
   readonly postFromLead: (input: unknown) => ToolRunResult
+  readonly stopFromLead: (input: unknown) => Promise<ToolRunResult>
+  readonly stopOne: (runId: string, reason: 'user' | 'lead') => Promise<boolean>
   readonly wait: (
     input: unknown,
     ctx: ToolRunContext,
@@ -132,6 +246,11 @@ export const createReplySubagentRuntime = (options: {
     for (const wake of current) {
       wake()
     }
+  }
+
+  const labelOf = (runId: string): string | undefined => {
+    const run = runs.get(runId)?.run
+    return run?.title || run?.label
   }
 
   const snapshot = (): SubagentsReplyState => ({
@@ -175,11 +294,77 @@ export const createReplySubagentRuntime = (options: {
 
   const runningCount = () => activeRunIds().size
 
-  const spawn = (call: ToolCallRecord, ctx: ToolRunContext): ToolRunResult => {
-    const profile = tools.agentProfile(call.name)
-    if (!profile) {
-      return { content: `Unknown subagent profile: ${call.name}`, status: 'error' }
+  const resolveSpawnProfile = (
+    call: ToolCallRecord,
+    ctx: ToolRunContext
+  ): { readonly profileId: string; readonly profile: AgentProfileSpec } | null => {
+    if (call.name !== SUBAGENT_TOOL_NAME) {
+      const legacy = tools.agentProfile(call.name)
+      return legacy ? { profileId: legacy.id ?? call.name, profile: legacy } : null
     }
+    const requested = isRecord(call.input) ? trimString(call.input.profile) : ''
+    if (!requested || requested === 'general') {
+      return { profileId: 'general', profile: GENERAL_PROFILE }
+    }
+    if (tools.declareProfiles && ctx.enabledCapabilities) {
+      const declared = tools.declareProfiles({
+        questionText: '',
+        enabledCapabilities: ctx.enabledCapabilities,
+      })
+      const active = declared.find((candidate) => candidate.id === requested)
+      if (active) {
+        return { profileId: requested, profile: active }
+      }
+      return null
+    }
+    const direct = tools.agentProfile(requested)
+    return direct ? { profileId: requested, profile: direct } : null
+  }
+
+  const resolveChildTools = (
+    requested: 'all' | 'none' | readonly string[],
+    ctx: ToolRunContext
+  ): { readonly allowedToolNames: Set<string>; readonly childTools: ClientTool[] } => {
+    const allowedToolNames = new Set<string>()
+    const childTools: ClientTool[] = []
+    if (requested === 'none') {
+      return { allowedToolNames, childTools }
+    }
+    const candidates: readonly string[] =
+      requested === 'all' ? [...(ctx.declaredToolNames ?? [])] : requested
+    for (const name of candidates) {
+      if (allowedToolNames.has(name)) {
+        continue
+      }
+      if (ctx.declaredToolNames && !ctx.declaredToolNames.has(name)) {
+        continue
+      }
+      if (tools.effectOf(name) !== 'read' || tools.agentProfile(name) !== null) {
+        continue
+      }
+      const described = tools.describe(name, 'agent')
+      if (described) {
+        allowedToolNames.add(name)
+        childTools.push(described)
+      }
+    }
+    return { allowedToolNames, childTools }
+  }
+
+  const spawn = (call: ToolCallRecord, ctx: ToolRunContext): ToolRunResult => {
+    const resolved = resolveSpawnProfile(call, ctx)
+    if (!resolved) {
+      const requestedName =
+        call.name === SUBAGENT_TOOL_NAME && isRecord(call.input)
+          ? trimString(call.input.profile) || 'unknown'
+          : call.name
+      return {
+        content: `Unknown or inactive subagent profile: "${requestedName}".`,
+        status: 'error',
+      }
+    }
+    const { profileId, profile } = resolved
+
     if (runningCount() >= params.maxRunningChildren) {
       return {
         content: `Cannot start subagent: running limit reached (maxRunningChildren = ${params.maxRunningChildren}). Wait for a running subagent to finish before starting another.`,
@@ -197,29 +382,45 @@ export const createReplySubagentRuntime = (options: {
       return { content: `Invalid subagent task: ${builtTask.reason}`, status: 'error' }
     }
 
-    const allowedToolNames = new Set<string>()
-    const childTools: ClientTool[] = []
-    for (const name of profile.tools) {
-      if (tools.effectOf(name) !== 'read' || tools.agentProfile(name) !== null) {
-        continue
-      }
-      const described = tools.describe(name, 'agent')
-      if (described) {
-        allowedToolNames.add(name)
-        childTools.push(described)
+    const effectiveContext = builtTask.context ?? profile.context
+    const effectiveThinking = builtTask.thinking ?? profile.thinking
+    const effectiveLimits = builtTask.limits ?? profile.limits
+    const effectiveFinishMode: 'tool' | 'text' =
+      profile.finishMode ?? (profile.finish ? 'tool' : 'text')
+    const finishTool = effectiveFinishMode === 'tool' ? profile.finish : undefined
+    const requestedTools = builtTask.tools ?? profile.tools
+    const { allowedToolNames, childTools } = resolveChildTools(requestedTools, ctx)
+    if (Array.isArray(requestedTools) && requestedTools.length > 0 && allowedToolNames.size === 0) {
+      return {
+        content: `Cannot start subagent: none of the requested tools (${requestedTools.join(', ')}) are available to read-only subagents in this turn. Omit "tools" to use active read-only tools or pass [] for pure reasoning.`,
+        status: 'error',
       }
     }
-    childTools.push(createChildPostTool(params))
-    childTools.push(withSummaryParam(profile.finish))
+    const hasTools = allowedToolNames.size > 0
+    const pureReasoning = effectiveFinishMode === 'text' && !hasTools
+    const hasBoard = !pureReasoning
+
+    if (hasBoard) {
+      childTools.push(createChildPostTool(params))
+    }
+    if (finishTool) {
+      childTools.push(withSummaryParam(finishTool))
+    }
 
     const orientation = buildSubagentOrientation({
-      finishTool: profile.finish.name,
+      finishMode: effectiveFinishMode,
+      ...(finishTool ? { finishTool: finishTool.name } : {}),
+      context: effectiveContext,
+      hasTools,
+      hasBoard,
       maxPosts: params.maxPostsPerChild,
       maxPostChars: params.maxPostChars,
-      maxToolCalls: profile.limits.maxToolCalls,
-      maxRounds: profile.limits.maxRounds,
+      maxToolCalls: effectiveLimits.maxToolCalls,
+      maxRounds: effectiveLimits.maxRounds,
     })
-    const toolSections = tools.instructions(allowedToolNames, 'agent')
+    const toolSections = hasTools
+      ? tools.instructions(allowedToolNames, 'agent', ctx.enabledCapabilities)
+      : []
     const system = [orientation, ...toolSections, profile.system]
       .filter((section) => section.trim().length > 0)
       .join('\n\n')
@@ -229,20 +430,28 @@ export const createReplySubagentRuntime = (options: {
       ? `${ctx.environmentContext}\n\n${builtTask.message}`
       : builtTask.message
     const initialMessages: MessageParam[] =
-      profile.context === 'fork'
+      effectiveContext === 'fork'
         ? appendTaskToFork(forkPrefix, builtTask.message)
         : [{ role: 'user' as const, content: cleanUserContent }]
 
     const runId = `agent-${runs.size + 1}-${newId().slice(0, 6)}`
     const childController = new AbortController()
     const summary = getSummary(call.input)
+    const inputTitle =
+      builtTask.title || (isRecord(call.input) ? trimString(call.input.title) : '') || undefined
+    const taskPreview = getTaskPreview(call.input, builtTask.message)
+    const startedAt = Date.now()
     const entry: ManagedRun = {
       run: {
         runId,
-        profile: call.name,
-        label: profile.label ?? call.name,
+        profile: profileId,
+        label: profile.label ?? profileId,
+        ...(inputTitle ? { title: inputTitle } : {}),
+        context: effectiveContext,
+        ...(taskPreview ? { taskPreview } : {}),
         startedBy: call.id,
         ...(summary ? { summary } : {}),
+        startedAt,
         state: { status: 'running', round: 1 },
         blocks: [],
       },
@@ -259,7 +468,7 @@ export const createReplySubagentRuntime = (options: {
       const maxParallel = Math.max(1, params.maxParallelReadCalls)
 
       const executeChildCall = async (childCall: ChildToolUseBlock, index: number) => {
-        if (childCall.name === POST_TOOL_NAME) {
+        if (childCall.name === POST_TOOL_NAME && hasBoard) {
           const outcome = board.postFromChild(runId, childCall.input)
           results[index] = outcome.ok
             ? {
@@ -284,7 +493,7 @@ export const createReplySubagentRuntime = (options: {
           results[index] = {
             type: 'tool_result',
             tool_use_id: childCall.id,
-            content: `Error: tool "${childCall.name}" is not allowed for subagent "${call.name}". Subagents may only use their read-only tools and "post".`,
+            content: `Error: tool "${childCall.name}" is not allowed for subagent "${profileId}". Subagents may only use their assigned read-only tools${hasBoard ? ' and "post"' : ''}.`,
             status: 'error',
           }
           return
@@ -293,7 +502,7 @@ export const createReplySubagentRuntime = (options: {
           sessionId: ctx.sessionId,
           replyId: ctx.replyId,
           signal,
-          caller: { kind: 'agent', profile: call.name, runId },
+          caller: { kind: 'agent', profile: profileId, runId },
           ...(childCall.inputJson !== undefined ? { inputJson: childCall.inputJson } : {}),
           citedUrls: new Map(),
           isActive: ctx.isActive,
@@ -373,7 +582,11 @@ export const createReplySubagentRuntime = (options: {
       switch (outcome.kind) {
         case 'finished':
           try {
-            const result = await profile.complete(outcome.output, { runId, outcome: 'finished' })
+            const result = await profile.complete(outcome.output, {
+              runId,
+              outcome: 'finished',
+              toolResults: outcome.evidence,
+            })
             return { status: 'finished', result }
           } catch (error) {
             return { status: 'failed', error: { kind: 'protocol', message: messageOf(error) } }
@@ -387,10 +600,16 @@ export const createReplySubagentRuntime = (options: {
           const rawOutput =
             outcome.output.kind === 'given'
               ? outcome.output.value
-              : { answer: lastText, sources: [] }
+              : effectiveFinishMode === 'text'
+                ? lastText
+                : { answer: lastText, sources: [] }
           let result: AgentRunResult
           try {
-            result = await profile.complete(rawOutput, { runId, outcome: 'exhausted' })
+            result = await profile.complete(rawOutput, {
+              runId,
+              outcome: 'exhausted',
+              toolResults: outcome.evidence,
+            })
           } catch (error) {
             const readNote = `(Its final output could not be read: ${messageOf(error)}.)`
             result = { content: [lastText, readNote].filter(Boolean).join('\n\n'), sources: [] }
@@ -414,46 +633,56 @@ export const createReplySubagentRuntime = (options: {
     }
 
     const promise = (async () => {
-      const outcome = await runAgent({
-        provider: options.provider,
-        signal: childController.signal,
-        request: {
-          model: profile.model ?? options.provider.defaultModel,
-          system,
-          thinking: profile.thinking,
-          tools: childTools,
-          messages: initialMessages,
-        },
-        finishTool: profile.finish.name,
-        limits: profile.limits,
-        ...(options.retry ? { retry: options.retry } : {}),
-        runCalls: runChildCalls,
-        inbox: () => formatBoardDigest(board.drainForAgent(runId)),
-        onUpdate: (t, round) => {
-          entry.run = {
-            ...entry.run,
-            state: { status: 'running', round: Math.max(1, round) },
-            blocks: t.blocks,
-            usage: t.usage ?? entry.run.usage,
-          }
-          sync(false)
-        },
-        onStep: (t, round) => {
-          entry.run = {
-            ...entry.run,
-            state: { status: 'running', round: Math.max(1, round) },
-            blocks: t.blocks,
-            usage: t.usage ?? entry.run.usage,
-          }
-          sync(true)
-        },
-      })
+      try {
+        const outcome = await runAgent({
+          provider: options.provider,
+          signal: childController.signal,
+          request: {
+            model: profile.model ?? options.provider.defaultModel,
+            system,
+            thinking: effectiveThinking,
+            tools: childTools,
+            messages: initialMessages,
+          },
+          finishMode: effectiveFinishMode,
+          ...(finishTool ? { finishTool: finishTool.name } : {}),
+          limits: effectiveLimits,
+          ...(options.retry ? { retry: options.retry } : {}),
+          runCalls: runChildCalls,
+          inbox: () => (hasBoard ? formatBoardDigest(board.drainForAgent(runId), labelOf) : null),
+          onUpdate: (t, round) => {
+            entry.run = {
+              ...entry.run,
+              state: { status: 'running', round: Math.max(1, round) },
+              blocks: t.blocks,
+              usage: t.usage ?? entry.run.usage,
+            }
+            sync(false)
+          },
+          onStep: (t, round) => {
+            entry.run = {
+              ...entry.run,
+              state: { status: 'running', round: Math.max(1, round) },
+              blocks: t.blocks,
+              usage: t.usage ?? entry.run.usage,
+            }
+            sync(true)
+          },
+        })
 
-      entry.run = {
-        ...entry.run,
-        state: await endStateOf(outcome),
-        blocks: trimChildBlocks(outcome.transcript.blocks, params.childToolResultDisplayChars),
-        usage: outcome.transcript.usage ?? entry.run.usage,
+        entry.run = {
+          ...entry.run,
+          endedAt: Date.now(),
+          state: await endStateOf(outcome),
+          blocks: trimChildBlocks(outcome.transcript.blocks, params.childToolResultDisplayChars),
+          usage: outcome.transcript.usage ?? entry.run.usage,
+        }
+      } catch (error) {
+        entry.run = {
+          ...entry.run,
+          endedAt: Date.now(),
+          state: { status: 'failed', error: { kind: 'protocol', message: messageOf(error) } },
+        }
       }
       undeliveredQueue.push(runId)
       sync(true)
@@ -461,10 +690,16 @@ export const createReplySubagentRuntime = (options: {
     })()
     entry.live = { controller: childController, promise }
 
+    const descriptor = inputTitle ? `${inputTitle} (${profileId})` : profileId
     return {
-      content: `Started subagent "${runId}" (${call.name}). Call \`wait\` to collect its result or board updates.`,
+      content: `Started subagent "${runId}" (${descriptor}). Call \`wait\` to collect its result or board updates.`,
       status: 'ok',
-      payload: { kind: 'spawn', runId, profile: call.name },
+      payload: {
+        kind: 'spawn',
+        runId,
+        profile: profileId,
+        ...(inputTitle ? { title: inputTitle } : {}),
+      },
     }
   }
 
@@ -487,12 +722,61 @@ export const createReplySubagentRuntime = (options: {
     }
   }
 
+  const stopOne = async (runId: string, reason: 'user' | 'lead'): Promise<boolean> => {
+    const entry = runs.get(runId)
+    if (!entry || entry.run.state.status !== 'running' || !entry.live) {
+      return false
+    }
+    entry.live.controller.abort(reason)
+    await Promise.allSettled([entry.live.promise])
+    return true
+  }
+
+  const stopFromLead = async (input: unknown): Promise<ToolRunResult> => {
+    const runId = isRecord(input) ? trimString(input.run_id) || trimString(input.runId) : ''
+    if (!runId) {
+      return { content: 'Invalid stop_subagent input: "run_id" is required.', status: 'error' }
+    }
+    const entry = runs.get(runId)
+    if (!entry) {
+      return { content: `Cannot stop subagent: unknown runId "${runId}".`, status: 'error' }
+    }
+    if (entry.run.state.status !== 'running') {
+      return {
+        content: `Subagent "${runId}" has already ended (status: ${entry.run.state.status}).`,
+        status: 'error',
+      }
+    }
+    await stopOne(runId, 'lead')
+    const remaining = runningCount()
+    const current = runs.get(runId)?.run
+    const settledStatus = current?.state.status
+    if (settledStatus !== 'stopped') {
+      return {
+        content: `Subagent "${runId}" (${current?.title ?? current?.profile ?? entry.run.profile}) already ended (${settledStatus ?? 'unknown'}) before stop took effect. Call \`wait\` to collect its result. ${remaining} subagent(s) still running.`,
+        status: 'ok',
+        payload: { kind: 'stop', runId, alreadySettled: true, settledStatus },
+      }
+    }
+    // Mark as reported only when actually stopped so a concurrently finished result is never dropped.
+    entry.reportedToLead = true
+    const idx = undeliveredQueue.indexOf(runId)
+    if (idx >= 0) {
+      undeliveredQueue.splice(idx, 1)
+    }
+    return {
+      content: `Stopped subagent "${runId}" (${entry.run.title ?? entry.run.profile}). ${remaining} subagent(s) still running.`,
+      status: 'ok',
+      payload: { kind: 'stop', runId },
+    }
+  }
+
   const wait = async (
     input: unknown,
     ctx: ToolRunContext,
     waitOptions?: { readonly defaultTimeoutS?: number }
   ): Promise<ToolRunResult> => {
-    const record = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+    const record = isRecord(input) ? input : {}
     const until: 'any' | 'all' = record.until === 'all' ? 'all' : 'any'
     const rawTimeout =
       typeof record.timeout_s === 'number' &&
@@ -552,7 +836,7 @@ export const createReplySubagentRuntime = (options: {
 
     const sections: string[] = []
     const unseenPosts = board.drainForLead()
-    const boardText = formatBoardDigest(unseenPosts)
+    const boardText = formatBoardDigest(unseenPosts, labelOf)
     if (boardText) {
       sections.push(boardText)
     }
@@ -567,7 +851,8 @@ export const createReplySubagentRuntime = (options: {
         continue
       }
       entry.reportedToLead = true
-      const heading = `${resultHeading(runId)}${entry.run.profile}) —`
+      const label = entry.run.title ? `${entry.run.title}, ${entry.run.profile}` : entry.run.profile
+      const heading = `### Subagent ${runId} (${label}):`
       const { state } = entry.run
       switch (state.status) {
         case 'finished':
@@ -645,6 +930,8 @@ export const createReplySubagentRuntime = (options: {
     runningCount,
     spawn,
     postFromLead,
+    stopFromLead,
+    stopOne,
     wait,
     stopAll,
   }

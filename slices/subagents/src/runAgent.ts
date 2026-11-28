@@ -10,6 +10,7 @@ import {
   type ToolResultBlockParam,
   type Transcript,
 } from '@deepseek-chat/lib-agent'
+import type { AgentToolResultEvidence } from '@deepseek-chat/lib-tools'
 import type { ChildBlock, ChildToolResultBlock, ChildToolUseBlock } from './types.js'
 
 export type RunAgentInput = {
@@ -22,7 +23,8 @@ export type RunAgentInput = {
     readonly tools: ClientTool[]
     readonly messages: MessageParam[]
   }
-  readonly finishTool: string
+  readonly finishMode?: 'tool' | 'text'
+  readonly finishTool?: string
   readonly limits: { readonly maxRounds: number; readonly maxToolCalls: number }
   readonly runCalls: (
     calls: ChildToolUseBlock[],
@@ -49,19 +51,26 @@ export type AgentOutcome =
       readonly kind: 'finished'
       readonly output: unknown
       readonly transcript: Transcript<ChildBlock>
+      readonly evidence: readonly AgentToolResultEvidence[]
     }
   | {
       readonly kind: 'exhausted'
       readonly limit: ExhaustedLimit
       readonly output: FinishOutput
       readonly transcript: Transcript<ChildBlock>
+      readonly evidence: readonly AgentToolResultEvidence[]
     }
   | {
       readonly kind: 'failed'
       readonly error: ApiError
       readonly transcript: Transcript<ChildBlock>
+      readonly evidence: readonly AgentToolResultEvidence[]
     }
-  | { readonly kind: 'stopped'; readonly transcript: Transcript<ChildBlock> }
+  | {
+      readonly kind: 'stopped'
+      readonly transcript: Transcript<ChildBlock>
+      readonly evidence: readonly AgentToolResultEvidence[]
+    }
 
 const toAssistantParam = (blocks: readonly ChildBlock[]): AssistantBlockParam[] => {
   const out: AssistantBlockParam[] = []
@@ -83,6 +92,16 @@ const toAssistantParam = (blocks: readonly ChildBlock[]): AssistantBlockParam[] 
     }
   }
   return out
+}
+
+const lastTextOfBlocks = (blocks: readonly ChildBlock[]): string => {
+  for (let i = blocks.length - 1; i >= 0; i -= 1) {
+    const block = blocks[i]
+    if (block?.type === 'text' && block.text.trim()) {
+      return block.text.trim()
+    }
+  }
+  return ''
 }
 
 const appendInboxToMessages = (messages: MessageParam[], note: string | null): MessageParam[] => {
@@ -113,15 +132,21 @@ const appendInboxToMessages = (messages: MessageParam[], note: string | null): M
 }
 
 export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
+  const finishMode: 'tool' | 'text' = input.finishMode ?? 'tool'
+  const finishTool = input.finishTool
   let transcript: Transcript<ChildBlock> = { blocks: [] }
   let messages: MessageParam[] = [...input.request.messages]
+  const evidence: AgentToolResultEvidence[] = []
   let toolCallsUsed = 0
   let currentRound = 0
   let networkRetries = 0
 
   const streamOneRound = async (
     roundMessages: MessageParam[],
-    toolChoice?: CreateMessageRequest['tool_choice']
+    options?: {
+      readonly toolChoice?: CreateMessageRequest['tool_choice']
+      readonly toolsOverride?: ClientTool[]
+    }
   ): Promise<
     | { ok: true; roundBlocks: ChildBlock[] }
     | { ok: false; outcome: Extract<AgentOutcome, { kind: 'stopped' | 'failed' }> }
@@ -133,12 +158,12 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
       system: input.request.system,
       messages: roundMessages,
       thinking: { type: input.request.thinking ? 'enabled' : 'disabled' },
-      tools: input.request.tools,
-      ...(toolChoice ? { tool_choice: toolChoice } : {}),
+      tools: options?.toolsOverride ?? input.request.tools,
+      ...(options?.toolChoice ? { tool_choice: options.toolChoice } : {}),
     }
     for (;;) {
       if (input.signal.aborted) {
-        return { ok: false, outcome: { kind: 'stopped', transcript } }
+        return { ok: false, outcome: { kind: 'stopped', transcript, evidence } }
       }
       let receivedContent = false
       let receivedStopReason = false
@@ -151,7 +176,7 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
         }
       } catch (error) {
         if (input.signal.aborted) {
-          return { ok: false, outcome: { kind: 'stopped', transcript } }
+          return { ok: false, outcome: { kind: 'stopped', transcript, evidence } }
         }
         const apiError =
           error instanceof ApiError
@@ -171,7 +196,7 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
           transcript = before
           continue
         }
-        return { ok: false, outcome: { kind: 'failed', error: apiError, transcript } }
+        return { ok: false, outcome: { kind: 'failed', error: apiError, transcript, evidence } }
       }
       return { ok: true, roundBlocks: transcript.blocks.slice(startIdx) }
     }
@@ -182,7 +207,7 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
     mode: { kind: 'exhausted'; limit: 'rounds' | 'toolCalls' } | { kind: 'noFinishCall' }
   ): Promise<AgentOutcome> => {
     if (input.signal.aborted) {
-      return { kind: 'stopped', transcript }
+      return { kind: 'stopped', transcript, evidence }
     }
     currentRound += 1
     const inboxNote = input.inbox()
@@ -193,11 +218,38 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
         ? appendInboxToMessages(messages, nudge)
         : [...messages, { role: 'user', content: nudge }]
 
+    const limit: ExhaustedLimit = mode.kind === 'exhausted' ? mode.limit : 'noFinishCall'
+
+    if (finishMode === 'text' || !finishTool) {
+      const round = await streamOneRound(finishMessages, { toolsOverride: [] })
+      if (!round.ok) {
+        if (round.outcome.kind === 'stopped') {
+          return round.outcome
+        }
+        input.onStep(transcript, currentRound)
+        return {
+          kind: 'exhausted',
+          limit,
+          output: { kind: 'requestFailed', error: round.outcome.error },
+          transcript,
+          evidence,
+        }
+      }
+      input.onStep(transcript, currentRound)
+      const text = lastTextOfBlocks(round.roundBlocks)
+      return {
+        kind: 'exhausted',
+        limit,
+        output: text ? { kind: 'given', value: text } : { kind: 'missing' },
+        transcript,
+        evidence,
+      }
+    }
+
     const toolChoice: CreateMessageRequest['tool_choice'] = input.request.thinking
       ? undefined
-      : { type: 'tool', name: input.finishTool }
-    const limit: ExhaustedLimit = mode.kind === 'exhausted' ? mode.limit : 'noFinishCall'
-    const round = await streamOneRound(finishMessages, toolChoice)
+      : { type: 'tool', name: finishTool }
+    const round = await streamOneRound(finishMessages, { toolChoice })
     if (!round.ok) {
       if (round.outcome.kind === 'stopped') {
         return round.outcome
@@ -208,11 +260,12 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
         limit,
         output: { kind: 'requestFailed', error: round.outcome.error },
         transcript,
+        evidence,
       }
     }
 
     const finishCall = round.roundBlocks.find(
-      (b): b is ChildToolUseBlock => b.type === 'tool_use' && b.name === input.finishTool
+      (b): b is ChildToolUseBlock => b.type === 'tool_use' && b.name === finishTool
     )
     if (finishCall) {
       transcript = {
@@ -229,26 +282,27 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
       }
       input.onStep(transcript, currentRound)
       if (mode.kind === 'noFinishCall') {
-        return { kind: 'finished', output: finishCall.input, transcript }
+        return { kind: 'finished', output: finishCall.input, transcript, evidence }
       }
       return {
         kind: 'exhausted',
         limit: mode.limit,
         output: { kind: 'given', value: finishCall.input },
         transcript,
+        evidence,
       }
     }
 
     input.onStep(transcript, currentRound)
-    return { kind: 'exhausted', limit, output: { kind: 'missing' }, transcript }
+    return { kind: 'exhausted', limit, output: { kind: 'missing' }, transcript, evidence }
   }
 
   const maxRounds = Math.max(1, input.limits.maxRounds)
-  const maxToolCalls = Math.max(1, input.limits.maxToolCalls)
+  const maxToolCalls = Math.max(0, input.limits.maxToolCalls)
 
   for (let roundNum = 1; roundNum <= maxRounds; roundNum += 1) {
     if (input.signal.aborted) {
-      return { kind: 'stopped', transcript }
+      return { kind: 'stopped', transcript, evidence }
     }
     currentRound = roundNum
     messages = appendInboxToMessages(messages, input.inbox())
@@ -259,7 +313,10 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
     }
 
     const calls = round.roundBlocks.filter((b): b is ChildToolUseBlock => b.type === 'tool_use')
-    const finishCall = calls.find((call) => call.name === input.finishTool)
+    const finishCall =
+      finishMode === 'tool' && finishTool
+        ? calls.find((call) => call.name === finishTool)
+        : undefined
     if (finishCall) {
       transcript = {
         ...transcript,
@@ -274,7 +331,7 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
         ],
       }
       input.onStep(transcript, currentRound)
-      return { kind: 'finished', output: finishCall.input, transcript }
+      return { kind: 'finished', output: finishCall.input, transcript, evidence }
     }
 
     const assistantBlocks = toAssistantParam(round.roundBlocks)
@@ -284,8 +341,16 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
 
     if (calls.length === 0) {
       input.onStep(transcript, currentRound)
+      if (finishMode === 'text' || !finishTool) {
+        return {
+          kind: 'finished',
+          output: lastTextOfBlocks(round.roundBlocks),
+          transcript,
+          evidence,
+        }
+      }
       return runForcedFinish(
-        `You ended your turn without calling \`${input.finishTool}\`. Call \`${input.finishTool}\` now with your findings.`,
+        `You ended your turn without calling \`${finishTool}\`. Call \`${finishTool}\` now with your findings.`,
         { kind: 'noFinishCall' }
       )
     }
@@ -297,13 +362,33 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
 
     const ranResults = toRun.length > 0 ? await input.runCalls(toRun, input.signal) : []
     if (input.signal.aborted) {
-      return { kind: 'stopped', transcript }
+      return { kind: 'stopped', transcript, evidence }
     }
+
+    for (let idx = 0; idx < toRun.length; idx += 1) {
+      const call = toRun[idx]
+      const res = ranResults[idx]
+      if (call && res && res.status !== 'running') {
+        evidence.push({
+          toolName: call.name,
+          input: call.input,
+          content: res.content,
+          status: res.status,
+          ...(res.sources ? { sources: res.sources } : {}),
+          ...(res.payload !== undefined ? { payload: res.payload } : {}),
+        })
+      }
+    }
+
+    const overflowMessage =
+      finishMode === 'tool' && finishTool
+        ? `Tool call budget reached (${maxToolCalls} tool calls). Call \`${finishTool}\` now with what you have.`
+        : `Tool call budget reached (${maxToolCalls} tool calls). Write your final answer now with what you have.`
 
     const overflowResults: ChildToolResultBlock[] = overflow.map((call) => ({
       type: 'tool_result',
       tool_use_id: call.id,
-      content: `Tool call budget reached (${maxToolCalls} tool calls). Call \`${input.finishTool}\` now with what you have.`,
+      content: overflowMessage,
       status: 'error',
     }))
     const allResults = [...ranResults, ...overflowResults]
@@ -318,18 +403,26 @@ export const runAgent = async (input: RunAgentInput): Promise<AgentOutcome> => {
     input.onStep(transcript, currentRound)
 
     if (toolCallsUsed >= maxToolCalls) {
-      return runForcedFinish(
-        `You have reached your budget of ${maxToolCalls} tool calls. Call \`${input.finishTool}\` now with what you have.`,
-        { kind: 'exhausted', limit: 'toolCalls' }
-      )
+      const prompt =
+        finishMode === 'tool' && finishTool
+          ? `You have reached your budget of ${maxToolCalls} tool calls. Call \`${finishTool}\` now with what you have.`
+          : `You have reached your budget of ${maxToolCalls} tool calls. Write your final answer now with what you have.`
+      return runForcedFinish(prompt, { kind: 'exhausted', limit: 'toolCalls' })
     }
     if (roundNum >= maxRounds) {
-      return runForcedFinish(
-        `You have reached your limit of ${maxRounds} rounds. Call \`${input.finishTool}\` now with what you have.`,
-        { kind: 'exhausted', limit: 'rounds' }
-      )
+      const prompt =
+        finishMode === 'tool' && finishTool
+          ? `You have reached your limit of ${maxRounds} rounds. Call \`${finishTool}\` now with what you have.`
+          : `You have reached your limit of ${maxRounds} rounds. Write your final answer now with what you have.`
+      return runForcedFinish(prompt, { kind: 'exhausted', limit: 'rounds' })
     }
   }
 
-  return { kind: 'exhausted', limit: 'rounds', output: { kind: 'missing' }, transcript }
+  return {
+    kind: 'exhausted',
+    limit: 'rounds',
+    output: { kind: 'missing' },
+    transcript,
+    evidence,
+  }
 }

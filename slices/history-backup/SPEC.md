@@ -24,9 +24,6 @@ delegates client tool-block serialization through `serializeToolBlock`.
 | `DataModals({ controller })`   | Confirmation modals for destructive import overwrite and delete-all.         |
 | `dispose()`                    | Marks the slice disposed (no global state or dangling subscriptions).        |
 
-Pure codec exports: `BackupError`, `ArchiveError`, `readArchive`, `readEntry`, `writeArchive`,
-`readSessionFile`, `toSessionFile`, `toLocalSession`.
-
 ## Behavioural invariants
 
 1. **Serialized queue.** Import, export, and clear execute sequentially on an instance-scoped queue

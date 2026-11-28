@@ -5,5 +5,5 @@
     "outDir": ".tsbuild/node",
     "tsBuildInfoFile": ".tsbuild/node.tsbuildinfo"
   },
-  "include": ["rspack.config.ts"]
+  "include": ["rspack.config.ts", "scripts/tests/**/*.ts"]
 }

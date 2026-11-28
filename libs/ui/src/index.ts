@@ -50,20 +50,6 @@ export { Popover, type PopoverProps } from './Popover.js'
 export { MorphMenu, type MorphMenuProps } from './MorphMenu.js'
 export { PanelTitleMenu, type PanelTitleMenuProps } from './PanelTitleMenu.js'
 export {
-  MORPH_CLOSE,
-  MORPH_CLOSE_MS,
-  MORPH_OPEN,
-  contentClip,
-  menuShape,
-  sampleMorph,
-  spring,
-  triggerShape,
-  type MorphAlign,
-  type MorphMotion,
-  type MorphShape,
-  type MorphSide,
-} from './morph.js'
-export {
   Menu,
   type MenuCommandOption,
   type MenuOption,
@@ -122,71 +108,26 @@ export {
   type SettingStatus,
 } from './Layout.js'
 export {
-  HOVER_GLIDE_ITEM_ATTR,
-  HOVER_GLIDE_SURFACE_ATTR,
   HoverGlide,
-  HoverGlideIndicator,
   hoverGlideItem,
   useHoverGlide,
   type HoverGlideOptions,
   type HoverGlideProps,
   type HoverGlideResult,
 } from './HoverGlide.js'
-export {
-  INITIAL_HOVER_GLIDE_STATE,
-  enterGlideTarget,
-  expireGlideCooldown,
-  glideRectsEqual,
-  leaveGlideTarget,
-  measureGlideRect,
-  normalizeGlideRadius,
-  syncGlideRect,
-  type BoxRect,
-  type GlideRect,
-  type HoverGlideEffect,
-  type HoverGlideState,
-  type HoverGlideTransition,
-} from './hoverGlideState.js'
 export { Minimap, type MinimapProps, type MinimapSection } from './Minimap.js'
+export { readingLineY, sectionAt } from './readingLine.js'
 export {
-  MINIMAP_FOCUS_SLACK,
-  MINIMAP_FOCUS_STIFFNESS,
-  MINIMAP_FULL_SCALE,
-  MINIMAP_LENS_CORE,
-  MINIMAP_LENS_FALLOFF,
-  MINIMAP_LENS_MAX_SHARE,
-  layoutMinimapMap,
-  minimapBlockDetail,
-  minimapLineDetail,
-  mixRect,
-  shapeMinimapSection,
-  stepMinimapFocus,
-  type MinimapBlock,
-  type MinimapDecoration,
-  type MinimapMap,
-  type MinimapMarker,
-  type MinimapRect,
-  type MinimapRun,
-  type MinimapSectionContent,
-  type MinimapSectionShape,
-} from './minimapGeometry.js'
-export { READING_LINE_AT, readingLineY, sectionAt } from './readingLine.js'
-export {
-  READER_SCROLL_WINDOW_MS,
   createReaderScroll,
   measureSectionTops,
   sectionAtReadingLine,
   type ReaderScroll,
 } from './readingSections.js'
 export {
-  SCROLL_GLIDE_STIFFNESS,
   createScrollGlide,
   onScrollIntent,
-  scrollSpringSettled,
-  stepScrollSpring,
   type ScrollGlide,
   type ScrollGlideOptions,
-  type ScrollSpring,
 } from './scrollGlide.js'
 export {
   FileGlyph,

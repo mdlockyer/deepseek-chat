@@ -33,16 +33,7 @@ facts, Tier-`1c` `@deepseek-chat/lib-chat-archive-contract`, and optional view p
 | `ChatMain({ siderMode })`, `ChatSaveBanner`                            | Main chat/welcome view (`siderMode`: `'absent' \| 'collapsed' \| 'expanded'`), top-right Settings trigger, and save-failure banner.                                                                                                         |
 | `dispose()`                                                            | Aborts active streams, cancels timers, unsubscribes from `EventLog`, closes owned DB handle.                                                                                                                                                |
 
-Documented pure-model exports: branch tree (`appendBranch`, `getVisibleMessages`, `normalizeSession`,
-`selectVersion`), reply/wire helpers (`CONTINUE_PROMPT`, `applyEvent`, `canContinueReply`,
-`findActiveCheckpoint`, `pickImageResults`, `settleReply`, `toRequestMessages`,
-`formatLegacyLatestReminder`), compaction policy & validation (`CHECKPOINT_ACK`,
-`computeCompactionPolicy`, `selectCompactionTrigger`, `buildCompactionLedgerText`,
-`buildVerbatimSection`, `estimateSessionContext`, `estimateTextTokens`,
-`validateCompactionSummary`), view/activity projections (`buildReplyView`, `buildTurnWorkStrip`,
-`buildInlineTrace`, `selectInlineTracePreview`, `buildActivityTimeline`, `extractTurnSources`,
-`getAreaTitle`, `getFrontStageNotes`, `holdsNarration`, `needsWorkingIndicator`), and
-`createIndexedDbSessionStore`.
+Also exported for `app/main.tsx` storage wiring: `createIndexedDbSessionStore`.
 
 ## Ports (`ConversationsDeps`)
 
@@ -70,10 +61,14 @@ IndexedDB `deepseek-sessions`), optional `tools` (`ToolRegistry`), optional `act
    `tools.effectOf(name)`: consecutive `read` calls run concurrently up to `maxParallelReadCalls`,
    `spawn` returns immediately, and `session`/`artifact`/`interactive` run serially. Running blocks
    carry `status: 'running'` and optional `progress`; concurrent `read` batches reconcile citations
-   in call order via `formatContentWithCitations`. Abort cancels queued calls cleanly.
+   in call order via `formatContentWithCitations`. Each call receives `declaredToolNames` and
+   `enabledCapabilities` for the turn, and `forkMessages()` snapshots only completed rounds prior to
+   the current tool batch (preserving Round-0 `continueReply` context when present) with
+   `includeInProgressThinking: false` so parallel forks never carry dangling `tool_use` blocks or
+   lead thinking signatures. Abort cancels queued calls cleanly.
 4. **Turn lifecycle hooks.** `onTurnEndWithoutToolCalls` may inject a synthetic tool call (bounded
-   by `toolRoundLimit`); `onTurnSettled` runs on `done`/`user`/`interrupted`/`roundLimit`;
-   `onReplyHydrated` normalizes persisted `capabilityState[id]`.
+   by `toolRoundLimit`); `onTurnSettled` runs once per turn on `done`/`user`/`interrupted`/`roundLimit`
+   with the turn's `enabledCapabilities`; `onReplyHydrated` normalizes persisted `capabilityState[id]`.
 5. **Static prompt.** `system` is the core assistant identity plus `tools.instructions(names, 'reply')`,
    free of em dashes and identical across turns with the same declared tools for KV-cache reuse.
 6. **Composer & DeepThink.** DeepThink persists under `chat-demo:thinking`; sibling toggles come
@@ -92,7 +87,9 @@ IndexedDB `deepseek-sessions`), optional `tools` (`ToolRegistry`), optional `act
 9. **Front Stage & inline trace.** Delivered files deduplicate by `path ?? name` at latest version
    in first-seen order once streaming ends. Tool `images` promote to Front Stage only when no
    `previewImages` exist. `buildTurnWorkStrip` produces middot-free summaries from
-   `ToolStepPresenter.summarize` and `frontStageNote` without escalating recovered mid-turn errors.
+   `ToolStepPresenter.summarize` and `frontStageNote` without escalating recovered mid-turn errors,
+   preserving creation order for `liveTracks`, keeping unknown tool calls out of the live headline,
+   and clearing completed-tool subtitles once the turn returns to thinking.
    Post-tool streaming text is held briefly (`holdsNarration`) so mid-turn narration does not flash as
    the final answer. Bounded inline traces retain running steps chronologically and open the
    Activity inspector focused on the clicked `callId`.
@@ -128,15 +125,15 @@ IndexedDB `deepseek-sessions`), optional `tools` (`ToolRegistry`), optional `act
 
 ## Parameters
 
-| Name                                             | Default                                           |
-| :----------------------------------------------- | :------------------------------------------------ |
-| Loaded chat details in memory (LRU)              | `5` (plus active, streaming, and unsaved)         |
-| Tool rounds per turn (`toolRoundLimit`)          | `50`                                              |
-| Concurrent `read` calls (`maxParallelReadCalls`) | `6`                                               |
-| Network retries / file re-uploads per turn       | `2` / `2` (`retryBaseDelayMs`: 1 s × 2ⁿ)          |
-| Attachments per message / size / concurrency     | `50` / `64 MB` / `3`                              |
-| Compaction line / verbatim retention             | `70%` / `20K` (`<=200K`) → `50%` / `40K` (`>=1M`) |
-| Narration hold / stall "Working…" delay          | `280 chars` or `1.2 s` / `1.5 s`                  |
-| Inline trace preview cap                         | `6` steps                                         |
-| Reading settle / jump offset / return span       | `100 ms` / `24 px` / `1.2` viewports              |
-| Activity scroll window / live bottom lock        | `250 ms` / `48 px`                                |
+| Name                                                   | Default                                           |
+| :----------------------------------------------------- | :------------------------------------------------ |
+| Loaded chat details in memory (LRU)                    | `5` (plus active, streaming, and unsaved)         |
+| Tool rounds per turn (`toolRoundLimit`)                | `50`                                              |
+| Concurrent `read` calls (`maxParallelReadCalls`)       | `6`                                               |
+| Network retries per turn / file re-uploads per request | `2` / `2` (`retryBaseDelayMs`: 1 s × 2ⁿ)          |
+| Attachments per message / size / concurrency           | `50` / `64 MB` / `3`                              |
+| Compaction line / verbatim retention                   | `70%` / `20K` (`<=200K`) → `50%` / `40K` (`>=1M`) |
+| Narration hold / stall "Working…" delay                | `280 chars` or `1.2 s` / `1.5 s`                  |
+| Inline trace preview cap                               | `6` steps                                         |
+| Reading settle / jump offset / return span             | `100 ms` / `24 px` / `1.2` viewports              |
+| Activity scroll window / live bottom lock              | `250 ms` / `48 px`                                |
