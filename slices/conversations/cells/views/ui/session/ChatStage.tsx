@@ -1,10 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import {
-  WELCOME_GREETING_KEYS,
-  useTranslate,
-  type Session,
-  type WelcomeGreetingKey,
-} from '../../../../kernel/index.js'
+import { useTranslate, type Session } from '../../../../kernel/index.js'
 import { useConversations } from '../../context.js'
 import type { SiderMode } from '../../views.js'
 import { ChatInput } from '../chatInput/ChatInput.js'
@@ -43,30 +38,6 @@ type Captured = {
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-/** Shuffles the welcome greeting deck so every prompt appears before any repeats. */
-const shuffleGreetings = (avoidFirst?: WelcomeGreetingKey): WelcomeGreetingKey[] => {
-  const deck: WelcomeGreetingKey[] = [...WELCOME_GREETING_KEYS]
-  for (let i = deck.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1))
-    const current = deck[i]
-    const swap = deck[j]
-    if (current !== undefined && swap !== undefined) {
-      deck[i] = swap
-      deck[j] = current
-    }
-  }
-  if (avoidFirst !== undefined && deck.length > 1 && deck[0] === avoidFirst) {
-    const swapIndex = 1 + Math.floor(Math.random() * (deck.length - 1))
-    const first = deck[0]
-    const replacement = deck[swapIndex]
-    if (first !== undefined && replacement !== undefined) {
-      deck[0] = replacement
-      deck[swapIndex] = first
-    }
-  }
-  return deck
-}
-
 /** Copies the elements that are about to leave, with where they are and how far they scrolled. */
 const captureExits = (stage: HTMLElement, names: readonly string[]): Ghost[] =>
   names.flatMap((name) =>
@@ -96,7 +67,7 @@ export const ChatStage = ({
   siderMode: SiderMode
 }) => {
   const t = useTranslate()
-  const { deps, stopReply } = useConversations()
+  const { deps, stopReply, pickWelcomeGreeting } = useConversations()
   const { composerDock: ComposerDock, useHasComposerDock = useNoDock } = deps.ui
   const sessionId = session?.id ?? null
   const hasDock = useHasComposerDock(sessionId ?? '') && sessionId !== null
@@ -112,10 +83,7 @@ export const ChatStage = ({
   const [transition, setTransition] = useState<{ kind: StageTransition; id: number } | null>(null)
   // The first screen after startup fades in on its own; transitions take over after that.
   const [intro, setIntro] = useState(true)
-  const [greetingDeck, setGreetingDeck] = useState<{
-    order: WelcomeGreetingKey[]
-    index: number
-  }>(() => ({ order: shuffleGreetings(), index: 0 }))
+  const [greetingKey, setGreetingKey] = useState(() => pickWelcomeGreeting())
 
   // Derive the transition from the previous render. The outgoing DOM is still on screen here,
   // so this is the one moment its copies and the composer's position can be read.
@@ -138,13 +106,7 @@ export const ChatStage = ({
       setComposerKey(sessionId === null ? 'new' : `s:${sessionId}`)
     }
     if (sessionId === null) {
-      setGreetingDeck((prev) => {
-        const nextIndex = prev.index + 1
-        if (nextIndex < prev.order.length) {
-          return { order: prev.order, index: nextIndex }
-        }
-        return { order: shuffleGreetings(prev.order[prev.index]), index: 0 }
-      })
+      setGreetingKey(pickWelcomeGreeting())
     }
   }
 
@@ -242,7 +204,6 @@ export const ChatStage = ({
   }, [])
 
   const mode = session ? 'chat' : 'welcome'
-  const greetingKey = greetingDeck.order[greetingDeck.index] ?? WELCOME_GREETING_KEYS[0]
   return (
     <div
       ref={stageRef}
