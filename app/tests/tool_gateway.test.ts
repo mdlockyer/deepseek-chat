@@ -101,13 +101,16 @@ describe('app wiring: composed ToolRegistry', () => {
     assert.ok(names.includes('present_file'))
     assert.ok(names.includes('edit_file'))
     assert.ok(names.includes('read_file'))
+    assert.ok(names.includes('list_files'))
     assert.ok(names.includes('ask_user'))
     assert.ok(names.includes('web_search'))
     assert.ok(names.includes('web_scrape'))
-    assert.ok(names.includes('research'))
+    assert.ok(!names.includes('research'), 'everyday web-research does not bundle a research tool')
     assert.ok(names.includes('python'))
+    assert.ok(names.includes('subagent'))
     assert.ok(names.includes('wait'))
     assert.ok(names.includes('post'))
+    assert.ok(names.includes('stop_subagent'))
     // On web (no desktop browserHost), browser tools are not declared.
     assert.ok(!names.some((name) => name.startsWith('browser_')))
 
@@ -124,9 +127,11 @@ describe('app wiring: composed ToolRegistry', () => {
 
     assert.equal(tools.effectOf('web_search'), 'read')
     assert.equal(tools.effectOf('web_scrape'), 'read')
-    assert.equal(tools.effectOf('research'), 'spawn')
+    assert.equal(tools.effectOf('subagent'), 'spawn')
+    assert.equal(tools.effectOf('stop_subagent'), 'session')
     assert.ok(tools.agentProfile('research'))
     assert.equal(tools.effectOf('read_file'), 'read')
+    assert.equal(tools.effectOf('list_files'), 'read')
     assert.equal(tools.effectOf('present_file'), 'artifact')
     assert.equal(tools.effectOf('edit_file'), 'artifact')
     assert.equal(tools.effectOf('python'), 'session')
@@ -193,10 +198,16 @@ describe('app wiring: composed ToolRegistry', () => {
       assert.ok(!note.text.includes('—'), 'composition note must not contain em dashes')
     }
 
+    const enabledAll = {
+      'web-research': true,
+      'deep-research': true,
+      python: true,
+      browser: true,
+    }
     const declared = tools
       .declare({
         questionText: 'check https://example.com',
-        enabledCapabilities: { 'web-research': true, python: true, browser: true },
+        enabledCapabilities: enabledAll,
       })
       .map((t) => t.name)
     assert.ok(
@@ -206,7 +217,7 @@ describe('app wiring: composed ToolRegistry', () => {
     const allNames = new Set(declared)
 
     for (const audience of ['reply', 'agent'] as const) {
-      const sections = tools.instructions(allNames, audience)
+      const sections = tools.instructions(allNames, audience, enabledAll)
       assert.ok(sections.length > 0)
       for (const section of sections) {
         assert.ok(!section.includes('—'), `${audience} instructions must not contain em dashes`)
@@ -214,18 +225,20 @@ describe('app wiring: composed ToolRegistry', () => {
     }
 
     let checkedProfiles = 0
-    for (const name of declared) {
-      const profile = tools.agentProfile(name)
-      if (profile) {
-        checkedProfiles += 1
-        assert.ok(
-          !profile.system.includes('—'),
-          `${name} profile system must not contain em dashes`
-        )
-        if (profile.finish) {
-          assertSchemaNoEmDash(profile.finish.input_schema, `${name}.finish`)
-        }
+    for (const profile of tools.declareProfiles({
+      questionText: 'check https://example.com',
+      enabledCapabilities: enabledAll,
+    })) {
+      checkedProfiles += 1
+      assert.ok(
+        !profile.system.includes('—'),
+        `${profile.id ?? 'profile'} system must not contain em dashes`
+      )
+      if (profile.finish) {
+        assertSchemaNoEmDash(profile.finish.input_schema, `${profile.id ?? 'profile'}.finish`)
       }
+    }
+    for (const name of declared) {
       const described = tools.describe(name, 'reply')
       assert.ok(described, `${name} is describable`)
       assert.ok(
@@ -241,33 +254,28 @@ describe('app wiring: composed ToolRegistry', () => {
   it('enforces subagent profile wiring invariants across all registered profiles', () => {
     const runtime = createAppRuntime()
     const { tools } = runtime
-    const names = tools
-      .declare({
-        questionText: 'research topic',
-        enabledCapabilities: { 'web-research': true, python: true },
-      })
-      .map((t) => t.name)
+    const profiles = tools.declareProfiles({
+      questionText: 'research topic',
+      enabledCapabilities: { 'deep-research': true, python: true },
+    })
 
     let checkedProfiles = 0
-    for (const name of names) {
-      const profile = tools.agentProfile(name)
-      if (profile) {
-        checkedProfiles += 1
-        assert.equal(tools.effectOf(name), 'spawn', `${name} has effect spawn`)
-        if (Array.isArray(profile.tools)) {
-          for (const toolName of profile.tools) {
-            assert.ok(tools.describe(toolName, 'agent'), `${name}: tool ${toolName} exists`)
-            assert.equal(
-              tools.effectOf(toolName),
-              'read',
-              `${name}: tool ${toolName} has effect read`
-            )
-            assert.equal(
-              tools.agentProfile(toolName),
-              null,
-              `${name}: tool ${toolName} is not a subagent`
-            )
-          }
+    for (const profile of profiles) {
+      checkedProfiles += 1
+      const label = profile.id ?? 'profile'
+      if (Array.isArray(profile.tools)) {
+        for (const toolName of profile.tools) {
+          assert.ok(tools.describe(toolName, 'agent'), `${label}: tool ${toolName} exists`)
+          assert.equal(
+            tools.effectOf(toolName),
+            'read',
+            `${label}: tool ${toolName} has effect read`
+          )
+          assert.equal(
+            tools.agentProfile(toolName),
+            null,
+            `${label}: tool ${toolName} is not a subagent`
+          )
         }
       }
     }
@@ -325,11 +333,12 @@ describe('app wiring: composed ToolRegistry', () => {
       { type: 'message_stop' },
     ]
 
+    const store = memoryStore({
+      'chat-demo:api-key': 'sk-test',
+      'chat-demo:deep-research': 'true',
+    })
     const runtime = createAppRuntime({
-      store: memoryStore({
-        'chat-demo:api-key': 'sk-test',
-        'chat-demo:search': 'true',
-      }),
+      store,
       autoTitle: false,
       fetch: async (url, init) => {
         if (!url.endsWith('/messages')) {
@@ -368,10 +377,12 @@ describe('app wiring: composed ToolRegistry', () => {
                 {
                   kind: 'call',
                   id: 'lead-spawn-1',
-                  name: 'research',
+                  name: 'subagent',
                   input: {
                     summary: 'Researching SSA',
-                    objective: 'How does SSA work?',
+                    title: 'SSA overview',
+                    profile: 'research',
+                    task: 'How does SSA work?',
                     boundaries: 'Architecture only',
                   },
                 },
@@ -406,11 +417,20 @@ describe('app wiring: composed ToolRegistry', () => {
       assert.equal(childRound, 1, 'child subagent executed once')
       assert.ok(leadRound >= 3, 'subagents turnHook injected auto-wait before finishing')
       const subState = last.capabilityState?.subagents as {
-        agents?: { state: { status: string } }[]
+        agents?: { title?: string; state: { status: string } }[]
       }
       assert.equal(subState?.agents?.length, 1)
+      assert.equal(subState?.agents?.[0]?.title, 'SSA overview')
       assert.equal(subState?.agents?.[0]?.state.status, 'finished')
     }
+    // Deep Research implied web-research for the turn without mutating chat-demo:search,
+    // and auto-disarmed itself upon completing the report.
+    assert.equal(
+      runtime.slices.deepResearch?.isEnabled(),
+      false,
+      'Deep Research auto-disarmed on done'
+    )
+    assert.equal(store.get('chat-demo:search'), null, 'saved Web Search toggle was never mutated')
     runtime.dispose()
   })
 
@@ -511,10 +531,12 @@ describe('app wiring: composed ToolRegistry', () => {
                   {
                     kind: 'call',
                     id: 'lead-research',
-                    name: 'research',
+                    name: 'subagent',
                     input: {
                       summary: 'Delegating research to child',
-                      objective: 'Check provider portability',
+                      title: 'Provider check',
+                      profile: 'research',
+                      task: 'Check provider portability',
                       boundaries: 'Brief check',
                     },
                   },
@@ -529,7 +551,7 @@ describe('app wiring: composed ToolRegistry', () => {
     }
 
     const runtime = createAppRuntime({
-      store: memoryStore({ 'chat-demo:search': 'true' }),
+      store: memoryStore({ 'chat-demo:deep-research': 'true' }),
       provider: customProvider,
       autoTitle: false,
     })
@@ -553,6 +575,513 @@ describe('app wiring: composed ToolRegistry', () => {
       /<environment_context>/,
       'child received standard <environment_context> in its first user message'
     )
+    runtime.dispose()
+  })
+
+  it('runs a general-purpose subagent with read_file + list_files when Web Search and Deep Research are both OFF (strict web attenuation)', async () => {
+    const requests: CreateMessageRequest[] = []
+    let leadTurn = 0
+    let childTurn = 0
+    const spec = {
+      id: 'portable-1',
+      provider: 'portable' as const,
+      label: 'Portable 1',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      capabilities: {
+        thinking: true,
+        vision: true,
+        documents: true,
+        tools: true,
+        promptCaching: true,
+      },
+    }
+    const emit = (
+      blocks: Array<
+        { kind: 'text'; text: string } | { kind: 'call'; id: string; name: string; input: unknown }
+      >,
+      stopReason: 'end_turn' | 'tool_use'
+    ): MessageStreamEvent[] => [
+      {
+        type: 'message_start',
+        message: {
+          id: 'g-msg',
+          model: 'portable-1',
+          usage: {
+            input_tokens: 10,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+            output_tokens: 0,
+          },
+        },
+      },
+      ...blocks.flatMap((b, index): MessageStreamEvent[] => [
+        {
+          type: 'content_block_start',
+          index,
+          content_block:
+            b.kind === 'text'
+              ? { type: 'text', text: '' }
+              : { type: 'tool_use', id: b.id, name: b.name, input: {} },
+        },
+        {
+          type: 'content_block_delta',
+          index,
+          delta:
+            b.kind === 'text'
+              ? { type: 'text_delta', text: b.text }
+              : { type: 'input_json_delta', partial_json: JSON.stringify(b.input) },
+        },
+        { type: 'content_block_stop', index },
+      ]),
+      {
+        type: 'message_delta',
+        delta: { stop_reason: stopReason, stop_sequence: null },
+        usage: { output_tokens: 5 },
+      },
+      { type: 'message_stop' },
+    ]
+
+    const customProvider: ModelProvider = {
+      id: 'portable',
+      label: 'Portable',
+      defaultModel: 'portable-1',
+      models: [spec],
+      isConfigured: () => true,
+      modelSpec: () => spec,
+      classifyError: classifyApiError,
+      streamMessage: async function* (body) {
+        requests.push(structuredClone(body))
+        const isChild = !body.tools?.some((t) => t.name === 'subagent')
+        const events = isChild
+          ? ++childTurn === 1
+            ? emit(
+                [
+                  {
+                    kind: 'call',
+                    id: 'c-read',
+                    name: 'read_file',
+                    input: { summary: 'Reading draft', path: 'draft.md' },
+                  },
+                ],
+                'tool_use'
+              )
+            : emit(
+                [{ kind: 'text', text: 'Draft audit: found secret phrase ALPHA-42.' }],
+                'end_turn'
+              )
+          : ++leadTurn === 1
+            ? emit(
+                [
+                  {
+                    kind: 'call',
+                    id: 'l-present',
+                    name: 'present_file',
+                    input: {
+                      summary: 'Creating draft.md',
+                      path: 'draft.md',
+                      content: 'Spec contains ALPHA-42.',
+                    },
+                  },
+                ],
+                'tool_use'
+              )
+            : leadTurn === 2
+              ? emit(
+                  [
+                    {
+                      kind: 'call',
+                      id: 'l-sub',
+                      name: 'subagent',
+                      input: {
+                        summary: 'Auditing draft cold',
+                        title: 'Draft auditor',
+                        task: 'Read draft.md and extract the secret phrase.',
+                      },
+                    },
+                  ],
+                  'tool_use'
+                )
+              : emit([{ kind: 'text', text: 'Confirmed ALPHA-42 via cold reviewer.' }], 'end_turn')
+        for (const event of events) {
+          yield event
+        }
+      },
+    }
+
+    const runtime = createAppRuntime({
+      store: memoryStore({ 'chat-demo:search': 'false', 'chat-demo:deep-research': 'false' }),
+      provider: customProvider,
+      autoTitle: false,
+    })
+
+    await runtime.slices.conversations.commands.init()
+    runtime.slices.conversations.commands.setDraft(null, 'Write draft.md and audit it cold')
+    assert.equal(runtime.slices.conversations.commands.send(null), true)
+    await runtime.slices.conversations.commands.whenIdle()
+
+    const childReq = requests.find((r) => !r.tools?.some((t) => t.name === 'subagent'))
+    assert.ok(childReq, 'general subagent ran with Web Search OFF and Deep Research OFF')
+    const childToolNames = (childReq.tools ?? []).map((t) => t.name)
+    assert.ok(childToolNames.includes('read_file'), 'child received read_file')
+    assert.ok(childToolNames.includes('list_files'), 'child received list_files')
+    assert.ok(!childToolNames.includes('web_search'), 'child did not receive disabled web_search')
+    assert.ok(!childToolNames.includes('web_scrape'), 'child did not receive disabled web_scrape')
+    assert.ok(!childToolNames.includes('present_file'), 'child cannot write artifacts')
+
+    const sid = runtime.slices.conversations.getState().activeId
+    assert.ok(sid)
+    const last = runtime.slices.conversations.getChatMessages(sid).at(-1)
+    assert.equal(last?.role, 'assistant')
+    if (last?.role === 'assistant') {
+      const waitResult = last.blocks.find(
+        (b) => b.type === 'tool_result' && b.content.includes('ALPHA-42')
+      )
+      assert.ok(waitResult, 'lead received cold reviewer text finding through wait')
+    }
+    runtime.dispose()
+  })
+
+  it('verifies scraped quotes end-to-end through deep-research + subagents and cancels stragglers via stop_subagent', async () => {
+    let leadTurn = 0
+    let researchTurn = 0
+    let slowAborted = false
+    let stragglerRunId = ''
+    const scrapedUrl = 'https://docs.example/spec-2026'
+    const unscrapedUrl = 'https://docs.example/unscraped-2026'
+    const spec = {
+      id: 'portable-1',
+      provider: 'portable' as const,
+      label: 'Portable 1',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      capabilities: {
+        thinking: true,
+        vision: true,
+        documents: true,
+        tools: true,
+        promptCaching: true,
+      },
+    }
+    const emit = (
+      blocks: Array<
+        { kind: 'text'; text: string } | { kind: 'call'; id: string; name: string; input: unknown }
+      >,
+      stopReason: 'end_turn' | 'tool_use'
+    ): MessageStreamEvent[] => [
+      {
+        type: 'message_start',
+        message: {
+          id: 'dr-msg',
+          model: 'portable-1',
+          usage: {
+            input_tokens: 10,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+            output_tokens: 0,
+          },
+        },
+      },
+      ...blocks.flatMap((b, index): MessageStreamEvent[] => [
+        {
+          type: 'content_block_start',
+          index,
+          content_block:
+            b.kind === 'text'
+              ? { type: 'text', text: '' }
+              : { type: 'tool_use', id: b.id, name: b.name, input: {} },
+        },
+        {
+          type: 'content_block_delta',
+          index,
+          delta:
+            b.kind === 'text'
+              ? { type: 'text_delta', text: b.text }
+              : { type: 'input_json_delta', partial_json: JSON.stringify(b.input) },
+        },
+        { type: 'content_block_stop', index },
+      ]),
+      {
+        type: 'message_delta',
+        delta: { stop_reason: stopReason, stop_sequence: null },
+        usage: { output_tokens: 5 },
+      },
+      { type: 'message_stop' },
+    ]
+
+    const customProvider: ModelProvider = {
+      id: 'portable',
+      label: 'Portable',
+      defaultModel: 'portable-1',
+      models: [spec],
+      isConfigured: () => true,
+      modelSpec: () => spec,
+      classifyError: classifyApiError,
+      streamMessage: async function* (body, signal) {
+        const toolNames = (body.tools ?? []).map((t) => t.name)
+        const isLead = toolNames.includes('subagent')
+        const isResearchChild = toolNames.includes('finish_research')
+        if (!isLead && !isResearchChild) {
+          await new Promise<void>((_, reject) => {
+            if (signal.aborted) {
+              slowAborted = true
+              reject(new DOMException('Aborted', 'AbortError'))
+              return
+            }
+            signal.addEventListener(
+              'abort',
+              () => {
+                slowAborted = true
+                reject(new DOMException('Aborted', 'AbortError'))
+              },
+              { once: true }
+            )
+          })
+          return
+        }
+
+        if (isLead && leadTurn === 1) {
+          // Extract the runId returned for the second spawned subagent ("Slow straggler").
+          const serialized = JSON.stringify(body.messages)
+          const match = /agent-2-[a-zA-Z0-9_-]+/.exec(serialized)
+          if (match) {
+            stragglerRunId = match[0]
+          }
+        }
+
+        const events = isResearchChild
+          ? ++researchTurn === 1
+            ? emit(
+                [
+                  {
+                    kind: 'call',
+                    id: 'r-scrape',
+                    name: 'web_scrape',
+                    input: { summary: 'Reading spec page', url: scrapedUrl },
+                  },
+                ],
+                'tool_use'
+              )
+            : emit(
+                [
+                  {
+                    kind: 'call',
+                    id: 'r-finish',
+                    name: 'finish_research',
+                    input: {
+                      summary: 'Finishing verified report',
+                      answer: 'Real fact [1] and unverified claim [2].',
+                      sources: [
+                        {
+                          n: 1,
+                          url: scrapedUrl,
+                          title: 'Spec 2026',
+                          quote: 'Throughput reaches 4800 ops per second on NVMe.',
+                        },
+                        {
+                          n: 2,
+                          url: unscrapedUrl,
+                          title: 'Ghost Spec',
+                          quote: 'Invented claim never present on any scraped page.',
+                        },
+                      ],
+                    },
+                  },
+                ],
+                'tool_use'
+              )
+          : ++leadTurn === 1
+            ? emit(
+                [
+                  {
+                    kind: 'call',
+                    id: 'l-r1',
+                    name: 'subagent',
+                    input: {
+                      summary: 'Researching spec',
+                      title: 'Spec verifier',
+                      profile: 'research',
+                      task: 'Scrape and verify throughput numbers.',
+                    },
+                  },
+                  {
+                    kind: 'call',
+                    id: 'l-s2',
+                    name: 'subagent',
+                    input: {
+                      summary: 'Running slow check',
+                      title: 'Slow straggler',
+                      task: 'Check secondary source.',
+                      tools: [],
+                    },
+                  },
+                ],
+                'tool_use'
+              )
+            : leadTurn === 2
+              ? emit(
+                  [
+                    {
+                      kind: 'call',
+                      id: 'l-wait-1',
+                      name: 'wait',
+                      input: { summary: 'Waiting on research track', until: 'any' },
+                    },
+                    {
+                      kind: 'call',
+                      id: 'l-stop-2',
+                      name: 'stop_subagent',
+                      input: { summary: 'Stopping straggler', run_id: stragglerRunId },
+                    },
+                  ],
+                  'tool_use'
+                )
+              : emit([{ kind: 'text', text: 'Synthesized verified report.' }], 'end_turn')
+
+        for (const event of events) {
+          yield event
+        }
+      },
+    }
+
+    const runtime = createAppRuntime({
+      store: memoryStore({ 'chat-demo:search': 'false', 'chat-demo:deep-research': 'true' }),
+      provider: customProvider,
+      autoTitle: false,
+      desktop: {
+        localScrape: async (url) => ({
+          url,
+          title: 'Spec 2026',
+          markdown: '# Spec 2026\n\nThroughput reaches 4800 ops per second on NVMe.\n',
+          source: 'http',
+        }),
+      },
+    })
+
+    await runtime.slices.conversations.commands.init()
+    runtime.slices.conversations.commands.setDraft(null, 'Deep research spec throughput')
+    assert.equal(runtime.slices.conversations.commands.send(null), true)
+    await runtime.slices.conversations.commands.whenIdle()
+
+    assert.ok(stragglerRunId.startsWith('agent-2-'), 'captured straggler runId from spawn result')
+    assert.equal(slowAborted, true, 'straggler agent abort signal fired via stop_subagent')
+    assert.equal(runtime.slices.deepResearch?.isEnabled(), false, 'Deep Research auto-disarmed')
+
+    const sid = runtime.slices.conversations.getState().activeId
+    assert.ok(sid)
+    const last = runtime.slices.conversations.getChatMessages(sid).at(-1)
+    assert.equal(last?.role, 'assistant')
+    if (last?.role === 'assistant') {
+      const waitBlock = last.blocks.find(
+        (b) => b.type === 'tool_result' && b.content.includes('Real fact [ref:1]')
+      )
+      assert.ok(waitBlock && waitBlock.type === 'tool_result', 'lead received research wait block')
+      assert.match(waitBlock.content, /\[ref:1\].*Spec 2026.*\(verified\)/)
+      assert.match(
+        waitBlock.content,
+        /\[ref:2\].*Ghost Spec.*\(unverified\)/,
+        'unscraped/fabricated quote surfaced as unverified through end-to-end pipeline'
+      )
+      const subState = last.capabilityState?.subagents as {
+        agents?: { runId: string; state: { status: string; reason?: string } }[]
+      }
+      const straggler = subState?.agents?.find((a) => a.runId === stragglerRunId)
+      assert.equal(straggler?.state.status, 'stopped', 'straggler recorded as stopped')
+      assert.equal(straggler?.state.reason, 'lead', 'straggler stop reason is lead')
+    }
+    runtime.dispose()
+  })
+
+  it('degrades Deep Research cleanly to single-agent web tools when Subagents is disabled in Settings', async () => {
+    const store = memoryStore({
+      'chat-demo:deep-research': 'true',
+      'chat-demo:search': 'false',
+      'chat-demo:subagents': 'false',
+    })
+    const spec = {
+      id: 'portable-1',
+      provider: 'portable' as const,
+      label: 'Portable 1',
+      contextWindow: 200_000,
+      maxOutputTokens: 16_384,
+      capabilities: {
+        thinking: true,
+        vision: true,
+        documents: true,
+        tools: true,
+        promptCaching: true,
+      },
+    }
+    const provider: ModelProvider = {
+      id: 'portable',
+      label: 'Portable',
+      defaultModel: 'portable-1',
+      models: [spec],
+      isConfigured: () => true,
+      modelSpec: () => spec,
+      classifyError: classifyApiError,
+      streamMessage: async function* () {
+        yield {
+          type: 'message_start',
+          message: {
+            id: 's-msg',
+            model: 'portable-1',
+            usage: {
+              input_tokens: 5,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: 0,
+              output_tokens: 0,
+            },
+          },
+        }
+        yield { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }
+        yield {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text: 'Single-agent deep report.' },
+        }
+        yield { type: 'content_block_stop', index: 0 }
+        yield {
+          type: 'message_delta',
+          delta: { stop_reason: 'end_turn', stop_sequence: null },
+          usage: { output_tokens: 5 },
+        }
+        yield { type: 'message_stop' }
+      },
+    }
+
+    const runtime = createAppRuntime({ store, provider, autoTitle: false })
+    const enabledCapabilities = { 'deep-research': true, 'web-research': false }
+    const declaredNames = runtime.tools
+      .declare({ questionText: 'Compare databases', enabledCapabilities })
+      .map((t) => t.name)
+
+    assert.ok(declaredNames.includes('web_search'), 'Deep Research implies web_search')
+    assert.ok(declaredNames.includes('web_scrape'), 'Deep Research implies web_scrape')
+    assert.ok(!declaredNames.includes('subagent'), 'Subagents Setting OFF hides subagent')
+    assert.ok(!declaredNames.includes('stop_subagent'), 'Subagents Setting OFF hides stop_subagent')
+
+    const sections = runtime.tools.instructions(
+      new Set(declaredNames),
+      'reply',
+      enabledCapabilities
+    )
+    assert.ok(
+      sections.some((s) => s.includes('Deep Research')),
+      'Deep Research workflow prompt still fires in single-agent mode'
+    )
+
+    await runtime.slices.conversations.commands.init()
+    runtime.slices.conversations.commands.setDraft(null, 'Compare databases')
+    assert.equal(runtime.slices.conversations.commands.send(null), true)
+    await runtime.slices.conversations.commands.whenIdle()
+
+    assert.equal(
+      runtime.slices.deepResearch?.isEnabled(),
+      false,
+      'Deep Research still auto-disarms after completing in single-agent mode'
+    )
+    assert.equal(store.get('chat-demo:search'), 'false', 'Web Search toggle stayed untouched')
     runtime.dispose()
   })
 })

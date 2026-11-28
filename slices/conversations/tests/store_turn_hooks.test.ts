@@ -250,6 +250,7 @@ describe('conversations store: TurnLifecycleHooks and Spine facts', () => {
       if (round === 2) {
         return {
           thinking: 'Lead private reasoning round 2',
+          preamble: 'Launching parallel branches now.',
           calls: [
             { name: 'read_item', input: { id: 2 } },
             { name: 'fork_child', input: { branch: 'A' } },

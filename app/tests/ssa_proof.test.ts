@@ -319,6 +319,7 @@ describe('SSA Proof 2: Minimal boot & N-1 optional slice omission matrix', () =>
     'preferences',
     'voice',
     'webResearch',
+    'deepResearch',
     'python',
     'workspaceFiles',
     'browser',
@@ -327,7 +328,7 @@ describe('SSA Proof 2: Minimal boot & N-1 optional slice omission matrix', () =>
     'historyBackup',
   ]
 
-  it('boots and completes a chat turn with ALL 9 optional slices disabled (bare 2-slice app)', async () => {
+  it('boots and completes a chat turn with ALL 10 optional slices disabled (bare 2-slice app)', async () => {
     const allOff = Object.fromEntries(OPTIONAL_SLICE_KEYS.map((k) => [k, false])) as EnabledSlices
     const api = makeSseFetch(() => ({ text: 'Bare chat works!' }))
     const runtime = createAppRuntime({

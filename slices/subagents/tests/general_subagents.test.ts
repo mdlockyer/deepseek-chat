@@ -282,6 +282,9 @@ describe('slice-subagents: general-purpose subagent, attenuation, straggler stop
           summary: 'Inspecting files',
           title: 'File auditor',
           task: 'Read the files and report.',
+          // Explicitly request an undeclared read tool ("web_search") to prove attenuation enforces
+          // declaredToolNames even when the lead names a disabled tool directly.
+          tools: ['read_file', 'web_search'],
           effort: 'quick', // maxToolCalls = 6
         },
       },

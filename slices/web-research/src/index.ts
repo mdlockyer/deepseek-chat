@@ -105,7 +105,7 @@ export type WebResearchSlice = {
   /** Default lead-audience prompt section (for backwards compatibility). */
   readonly instructions: string
   /** Prompt section worded for `audience` (`reply` or `agent`). */
-  instructionsFor(audience: WebAudience, declaredNames?: ReadonlySet<string>): string
+  instructionsFor(audience: WebAudience): string
   readonly capability: ToolCapability
   declareTools(turn: { searchEnabled: boolean; questionText: string }): WebToolDefinition[]
   handles(toolName: string): boolean
@@ -498,7 +498,7 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
     }
   }
 
-  const instructionsFor = (audience: WebAudience, _declaredNames?: ReadonlySet<string>): string => {
+  const instructionsFor = (audience: WebAudience): string => {
     if (audience === 'agent') {
       return buildAgentWebInstructions(params, hasLocalScrape)
     }
@@ -554,7 +554,7 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
       }),
     instructions: (names, audience) =>
       names.has(WEB_SEARCH_TOOL_NAME) || names.has(WEB_SCRAPE_TOOL_NAME)
-        ? instructionsFor(audience, names)
+        ? instructionsFor(audience)
         : null,
     describe: (name) => {
       if (name === WEB_SEARCH_TOOL_NAME) {

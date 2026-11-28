@@ -44,6 +44,9 @@
       "path": "../slices/conversations"
     },
     {
+      "path": "../slices/deep-research"
+    },
+    {
       "path": "../slices/history-backup"
     },
     {

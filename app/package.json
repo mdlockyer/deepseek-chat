@@ -13,6 +13,7 @@
     "@deepseek-chat/slice-ask-user": "workspace:*",
     "@deepseek-chat/slice-browser": "workspace:*",
     "@deepseek-chat/slice-conversations": "workspace:*",
+    "@deepseek-chat/slice-deep-research": "workspace:*",
     "@deepseek-chat/slice-history-backup": "workspace:*",
     "@deepseek-chat/slice-preferences": "workspace:*",
     "@deepseek-chat/slice-python": "workspace:*",

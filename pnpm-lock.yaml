@@ -80,6 +80,9 @@ importers:
       '@deepseek-chat/slice-conversations':
         specifier: workspace:*
         version: link:../slices/conversations
+      '@deepseek-chat/slice-deep-research':
+        specifier: workspace:*
+        version: link:../slices/deep-research
       '@deepseek-chat/slice-history-backup':
         specifier: workspace:*
         version: link:../slices/history-backup
@@ -372,6 +375,25 @@ importers:
       fake-indexeddb:
         specifier: 6.2.8
         version: 6.2.8
+
+  slices/deep-research:
+    dependencies:
+      '@deepseek-chat/lib-tools':
+        specifier: workspace:*
+        version: link:../../libs/tools
+      '@deepseek-chat/lib-ui':
+        specifier: workspace:*
+        version: link:../../libs/ui
+      '@deepseek-chat/spine':
+        specifier: workspace:*
+        version: link:../../spine
+      react:
+        specifier: 18.3.1
+        version: 18.3.1
+    devDependencies:
+      '@deepseek-chat/test-support':
+        specifier: workspace:*
+        version: link:../../test-support
 
   slices/history-backup:
     dependencies:

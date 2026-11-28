@@ -10,7 +10,7 @@ mechanical CI verification.
 ```mermaid
 flowchart TD
   App["app/ (Thin Factory Composition Root + Shell)"]
-  Slices["slices/* (11 Sealed Feature Slices — zero lateral imports)"]
+  Slices["slices/* (12 Sealed Feature Slices — zero lateral imports)"]
   Contracts["libs/chat-archive-contract (Tier-1c Opt-In Contract: conversations + history-backup)"]
   Libs["libs/* (5 Domain-Free Libraries: agent, markdown, stage, tools, ui)"]
   Spine["spine/ (EventLog Runtime, Ports, Semantic Design Tokens, Instance-Scoped i18n, 7 Active Facts)"]
@@ -26,7 +26,7 @@ flowchart TD
   Libs --> Spine
 ```
 
-## The 11 Sealed Slices
+## The 12 Sealed Slices
 
 | Slice             | Package                                | Role                                                                                               | Optional? | Owns                                                                     |
 | :---------------- | :------------------------------------- | :------------------------------------------------------------------------------------------------- | :-------- | :----------------------------------------------------------------------- |
@@ -34,12 +34,13 @@ flowchart TD
 | `conversations`   | `@deepseek-chat/slice-conversations`   | Depth-2 (`kernel/` + 5 cells: `storage`, `compaction`, `turn-loop`, `views`, `activity-inspector`) | Core      | `chat-demo:thinking`, `deepseek-sessions`, Activity & Sources drawer     |
 | `preferences`     | `@deepseek-chat/slice-preferences`     | Theme, locale, user location settings                                                              | Yes       | `chat-demo:theme-preference`, `chat-demo:locale`, `chat-demo:location`   |
 | `voice`           | `@deepseek-chat/slice-voice`           | Voice dictation & read-aloud (stops on session/reply facts)                                        | Yes       | `chat-demo:tts-voice`                                                    |
-| `web-research`    | `@deepseek-chat/slice-web-research`    | `web_search`, `web_scrape`, `research` subagent profile                                            | Yes       | `chat-demo:search`, Firecrawl key                                        |
+| `web-research`    | `@deepseek-chat/slice-web-research`    | Everyday Firecrawl `web_search` and local/Firecrawl `web_scrape`                                   | Yes       | `chat-demo:search`, Firecrawl key                                        |
+| `deep-research`   | `@deepseek-chat/slice-deep-research`   | 5-step Deep Research mode, quote-verified `'research'` profile, auto-disarm on `done`              | Yes       | `chat-demo:deep-research`                                                |
 | `python`          | `@deepseek-chat/slice-python`          | Pyodide web worker / native desktop sandbox Python runner                                          | Yes       | `chat-demo:python`, uploads mounting                                     |
-| `workspace-files` | `@deepseek-chat/slice-workspace-files` | Depth-1: `present_file`, `edit_file`, `read_file`, File Preview panel (compact, single-owner)      | Yes       | Artifact versions, `HeaderToggle`, `PreviewPanel`                        |
+| `workspace-files` | `@deepseek-chat/slice-workspace-files` | Depth-1: `present_file`, `edit_file`, `read_file`, `list_files`, File Preview panel                | Yes       | Artifact versions, `HeaderToggle`, `PreviewPanel`                        |
 | `browser`         | `@deepseek-chat/slice-browser`         | Depth-2 (`kernel/` + 3 cells: `runtime`, `tools`, `panel`): desktop multi-tab browser & tools      | Yes       | `chat-demo:browser`, `chat-demo:browser-allow-localhost`, `HeaderToggle` |
 | `ask-user`        | `@deepseek-chat/slice-ask-user`        | `ask_user` clarifying question tool & composer dock                                                | Yes       | `ComposerDock`, Front Stage summary notes                                |
-| `subagents`       | `@deepseek-chat/slice-subagents`       | Parallel read-only subagent runner, shared board, `wait`, `post` (eager non-recursive host)        | Yes       | `TurnLifecycleHooks` (`auto-wait`, settle, hydrate)                      |
+| `subagents`       | `@deepseek-chat/slice-subagents`       | General-purpose read-only `subagent`, shared board, `wait`, `post`, `stop_subagent`                | Yes       | `chat-demo:subagents`, `SubagentsSetting`, `TurnLifecycleHooks`          |
 | `history-backup`  | `@deepseek-chat/slice-history-backup`  | Export/import v3 ZIP archives & Settings Data tab                                                  | Yes       | Delegates tool serialization to `serializeForArchive`                    |
 
 ## Collaboration Without Coupling
