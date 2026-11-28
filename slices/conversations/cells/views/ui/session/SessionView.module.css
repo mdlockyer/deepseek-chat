@@ -58,7 +58,7 @@
     display: flex;
     min-width: 0;
     max-width: 480px;
-    padding: 0 var(--ui-space-3);
+    padding: 0;
     font: var(--ui-type-label-strong);
     color: var(--ui-text-primary);
     /* 侧边栏开合时标题与面板同步滑动，而不是跳位 */
@@ -72,9 +72,9 @@
     text-overflow: ellipsis;
   }
 
-  /* 收起后让开左上角按钮组：桌面端 18 + (96 + 66) + 12 = 192px 起，网页端 110px 起 */
+  /* 收起后让开左上角按钮组：桌面端 20 + (96 + 76) = 192px 起，网页端 20 + (14 + 76) = 110px 起 */
   .withCollapsedSider {
-    margin-left: calc(var(--collapsed-sider-left, 96px) + 66px);
+    margin-left: calc(var(--collapsed-sider-left, 96px) + 76px);
     /* Moves with the sidebar edge, which closes faster than it opens. */
     transition-duration: var(--ui-duration-panel-close);
   }
