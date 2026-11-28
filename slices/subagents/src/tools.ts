@@ -283,7 +283,7 @@ export const buildLeadSubagentInstructions = (opts: {
   if (namedProfiles.length > 0) {
     const list = namedProfiles
       .map((p) => (p.description ? `\`${p.id}\`: ${p.description}` : `\`${p.id}\``))
-      .join(' ')
+      .join('; ')
     sections.push(`Active specialized profiles on \`subagent\`: ${list}`)
   }
 

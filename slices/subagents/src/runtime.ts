@@ -390,6 +390,12 @@ export const createReplySubagentRuntime = (options: {
     const finishTool = effectiveFinishMode === 'tool' ? profile.finish : undefined
     const requestedTools = builtTask.tools ?? profile.tools
     const { allowedToolNames, childTools } = resolveChildTools(requestedTools, ctx)
+    if (Array.isArray(requestedTools) && requestedTools.length > 0 && allowedToolNames.size === 0) {
+      return {
+        content: `Cannot start subagent: none of the requested tools (${requestedTools.join(', ')}) are available to read-only subagents in this turn. Omit "tools" to use active read-only tools or pass [] for pure reasoning.`,
+        status: 'error',
+      }
+    }
     const hasTools = allowedToolNames.size > 0
     const pureReasoning = effectiveFinishMode === 'text' && !hasTools
     const hasBoard = !pureReasoning
@@ -742,13 +748,22 @@ export const createReplySubagentRuntime = (options: {
       }
     }
     await stopOne(runId, 'lead')
-    // Mark as reported so a subsequent wait does not re-emit a redundant stopped notice.
+    const remaining = runningCount()
+    const current = runs.get(runId)?.run
+    const settledStatus = current?.state.status
+    if (settledStatus !== 'stopped') {
+      return {
+        content: `Subagent "${runId}" (${current?.title ?? current?.profile ?? entry.run.profile}) already ended (${settledStatus ?? 'unknown'}) before stop took effect. Call \`wait\` to collect its result. ${remaining} subagent(s) still running.`,
+        status: 'ok',
+        payload: { kind: 'stop', runId, alreadySettled: true, settledStatus },
+      }
+    }
+    // Mark as reported only when actually stopped so a concurrently finished result is never dropped.
     entry.reportedToLead = true
     const idx = undeliveredQueue.indexOf(runId)
     if (idx >= 0) {
       undeliveredQueue.splice(idx, 1)
     }
-    const remaining = runningCount()
     return {
       content: `Stopped subagent "${runId}" (${entry.run.title ?? entry.run.profile}). ${remaining} subagent(s) still running.`,
       status: 'ok',

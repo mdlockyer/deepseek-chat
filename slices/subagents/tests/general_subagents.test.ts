@@ -591,4 +591,175 @@ describe('slice-subagents: general-purpose subagent, attenuation, straggler stop
 
     slice.dispose()
   })
+
+  it('rejects explicit all-ineligible tools arrays and preserves completed results if stop_subagent races with profile.complete', async () => {
+    const log = new EventLog()
+    let releaseComplete: () => void = () => undefined
+    const completeGate = new Promise<void>((resolve) => {
+      releaseComplete = resolve
+    })
+    let enteredComplete = false
+    let notifyEnteredComplete: () => void = () => undefined
+    const enteredPromise = new Promise<void>((resolve) => {
+      notifyEnteredComplete = resolve
+    })
+
+    const slowCompleteProfile: AgentProfileSpec = {
+      id: 'finisher',
+      label: 'Finisher',
+      description: 'Waits in complete()',
+      thinking: false,
+      system: 'Finish cleanly.',
+      tools: ['read_file'],
+      context: 'clean',
+      finishMode: 'text',
+      limits: { maxRounds: 2, maxToolCalls: 2 },
+      task: (input) => ({
+        kind: 'ok',
+        message: String((input as { task?: string }).task ?? ''),
+      }),
+      complete: async (output) => {
+        enteredComplete = true
+        notifyEnteredComplete()
+        await completeGate
+        return { content: `Completed: ${String(output)}`, sources: [] }
+      },
+    }
+    const secondProfile: AgentProfileSpec = {
+      ...slowCompleteProfile,
+      id: 'reviewer',
+      description: 'Second profile',
+    }
+    const nonReadCap: ToolCapability = {
+      id: 'writer',
+      declareTools: () => [
+        {
+          name: 'write_file',
+          description: 'Write file',
+          input_schema: { type: 'object', properties: {} },
+        },
+      ],
+      declareAgentProfiles: () => [slowCompleteProfile, secondProfile],
+      instructions: () => null,
+      handles: (name) => name === 'write_file',
+      effectOf: () => 'artifact',
+      agentProfile: (name) =>
+        name === 'finisher' ? slowCompleteProfile : name === 'reviewer' ? secondProfile : null,
+      run: async () => ({ status: 'ok', content: 'wrote' }),
+    }
+
+    let modelCalls = 0
+    const { provider } = makeProvider(async () => {
+      modelCalls += 1
+      return textEvents('Important finalized answer.')
+    })
+
+    const baseHost = createToolRegistry([makeReadCap(), nonReadCap])
+    const slice = createSubagentsSlice({ log, provider, toolHost: baseHost })
+    const registry = createToolRegistry([makeReadCap(), nonReadCap, slice.capability])
+
+    // Multiple specialized profiles are separated cleanly with '; ' and zero em dashes.
+    const leadInstr = registry.instructions(
+      new Set(['read_file', 'subagent', 'wait', 'post', 'stop_subagent']),
+      'reply',
+      { files: true, writer: true }
+    )
+    const subSection = leadInstr.find((s) => s.includes('Active specialized profiles')) ?? ''
+    assert.match(subSection, /`finisher`: Waits in complete\(\); `reviewer`: Second profile/)
+    assert.ok(!subSection.includes('—'))
+
+    let replyState: unknown
+    const ctx: ToolRunContext = {
+      sessionId: 's-race',
+      replyId: 'r-race',
+      signal: new AbortController().signal,
+      caller: { kind: 'reply' },
+      citedUrls: new Map(),
+      isActive: () => true,
+      onProgress: () => undefined,
+      readReplyState: () => replyState as never,
+      writeReplyState: (next) => {
+        replyState = next
+      },
+      declaredToolNames: new Set([
+        'read_file',
+        'write_file',
+        'subagent',
+        'wait',
+        'post',
+        'stop_subagent',
+      ]),
+      enabledCapabilities: { files: true, writer: true },
+    }
+
+    // 1. Explicit all-disallowed or undeclared tools arrays fail loudly without spawning a model call.
+    const badUndeclared = await registry.run(
+      {
+        id: 'bad-undeclared',
+        name: 'subagent',
+        input: {
+          summary: 'Try undeclared',
+          title: 'Bad tools',
+          task: 'Run',
+          tools: ['web_search'],
+        },
+      },
+      ctx
+    )
+    assert.equal(badUndeclared.status, 'error')
+    assert.match(badUndeclared.content, /none of the requested tools/i)
+
+    const badArtifact = await registry.run(
+      {
+        id: 'bad-artifact',
+        name: 'subagent',
+        input: { summary: 'Try artifact', title: 'Bad write', task: 'Run', tools: ['write_file'] },
+      },
+      ctx
+    )
+    assert.equal(badArtifact.status, 'error')
+    assert.match(badArtifact.content, /none of the requested tools/i)
+    assert.equal(modelCalls, 0, 'invalid explicit tools never invoke provider')
+
+    // 2. Concurrent stop_subagent while profile.complete() is settling preserves the finished result for wait.
+    const spawned = await registry.run(
+      {
+        id: 'sp-race',
+        name: 'subagent',
+        input: {
+          summary: 'Finishing race check',
+          title: 'Race check',
+          task: 'Produce result',
+          profile: 'finisher',
+        },
+      },
+      ctx
+    )
+    assert.equal(spawned.status, 'ok')
+    const runId = (spawned.payload as { runId: string }).runId
+    await enteredPromise
+    assert.equal(enteredComplete, true)
+
+    const stopPromise = registry.run(
+      {
+        id: 'stop-race',
+        name: 'stop_subagent',
+        input: { summary: 'Stopping slow worker', run_id: runId },
+      },
+      ctx
+    )
+    releaseComplete()
+    const stopRes = await stopPromise
+    assert.equal(stopRes.status, 'ok')
+    assert.match(stopRes.content, /already ended \(finished\) before stop took effect/i)
+
+    const waitRes = await registry.run(
+      { id: 'wait-race', name: 'wait', input: { summary: 'Collecting', until: 'all' } },
+      ctx
+    )
+    assert.equal(waitRes.status, 'ok')
+    assert.match(waitRes.content, /Completed: Important finalized answer\./)
+
+    slice.dispose()
+  })
 })

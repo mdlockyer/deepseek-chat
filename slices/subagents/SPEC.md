@@ -29,7 +29,8 @@ serialization.
    strictly intersected with the parent turn's declared tools so disabled capabilities never leak to
    children. `deps.toolHost` is injected eagerly as a non-subagent host so recursive spawning is
    structurally impossible. Calls to any disallowed tool resolve as an error without invoking the
-   dispatcher.
+   dispatcher, and explicitly requesting a non-empty `tools` array whose entries are all ineligible
+   or undeclared rejects `spawn` with an error rather than silently downgrading to pure reasoning.
 2. **Unified `subagent` tool & profiles.** The built-in `'general'` profile supports `title`,
    `task`, `boundaries`, `context: 'clean' | 'fork'`, `tools: [] | string[]` (omit for all eligible
    read tools), and `effort: 'quick' | 'standard' | 'thorough'`. Specialized profiles declared for
@@ -45,7 +46,8 @@ serialization.
    `runId`. `wait` wakes on a finished child, a child `question`, or timeout (`until: 'all'` waits
    until none remain). `stop_subagent` (for the lead) and per-agent Stop (in Activity) cancel a
    single running child (`reason: 'lead' | 'user'`), unblocking `wait` without killing sibling
-   children or the turn.
+   children or the turn; if a child settles concurrently before cancellation takes effect,
+   `stop_subagent` preserves its completed outcome in the `wait` queue.
 5. **Provider-neutral transport, `finishMode`, evidence, & resilience.** Child loops run through
    the injected `ModelProvider` (defaulting to `profile.model ?? provider.defaultModel`), prepend
    `ctx.environmentContext` to clean-context first `user` messages, pass every untrimmed

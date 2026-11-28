@@ -129,9 +129,10 @@ export const createSubagentsPresenter = (deps: SubagentsPresenterDeps = {}): Too
       agent && (agent.state.status === 'finished' || agent.state.status === 'exhausted')
         ? agent.state.result.content.trim()
         : ''
-    const [resultOpen, setResultOpen] = useState(
-      () => resultText.length > 0 && resultText.length <= SHORT_RESULT_AUTO_OPEN_CHARS
-    )
+    const [resultOpenOverride, setResultOpenOverride] = useState<boolean | null>(null)
+    const defaultResultOpen =
+      resultText.length > 0 && resultText.length <= SHORT_RESULT_AUTO_OPEN_CHARS
+    const resultOpen = resultOpenOverride ?? defaultResultOpen
     const [reasoningOpen, setReasoningOpen] = useState(false)
 
     if (!agent) {
@@ -239,7 +240,7 @@ export const createSubagentsPresenter = (deps: SubagentsPresenterDeps = {}): Too
               type="button"
               className={styles.disclosureButton}
               aria-expanded={resultOpen}
-              onClick={() => setResultOpen((open) => !open)}
+              onClick={() => setResultOpenOverride(!resultOpen)}
             >
               <span className={styles.disclosureIcon} aria-hidden="true">
                 {resultOpen ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
