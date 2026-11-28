@@ -209,7 +209,9 @@ export const ReplyArea = memo(function ReplyArea({
                             isSettled && styles.liveTrackSettled,
                             isFailed && styles.liveTrackFailed
                           )}
-                          onClick={toggleExpanded}
+                          onClick={() =>
+                            track.callId ? inspectActivity(track.callId) : toggleExpanded()
+                          }
                         >
                           <span className={styles.liveTrackMain}>
                             <span className={styles.liveTrackLabel}>{track.label}</span>

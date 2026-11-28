@@ -255,4 +255,109 @@ describe('lib-tools: createToolRegistry', () => {
       { title: 'Alpha states', lines: ['state-v1'] },
     ])
   })
+
+  it('expands impliedCapabilities transitively without cycles, collects declareAgentProfiles, and fires workflow composition notes', () => {
+    const webCap = makeEchoCapability('web', 'web_find')
+    const researchProfile = {
+      id: 'deep',
+      thinking: true,
+      system: 'Deep role',
+      tools: ['web_find'],
+      context: 'clean' as const,
+      finishMode: 'tool' as const,
+      finish: {
+        name: 'finish_deep',
+        description: 'Finish deep run.',
+        input_schema: { type: 'object', properties: {} },
+      },
+      limits: { maxRounds: 6, maxToolCalls: 8 },
+      task: () => ({ kind: 'ok' as const, message: 'investigate' }),
+      complete: async () => ({ content: 'done', sources: [] }),
+    }
+    const workflowCap: ToolCapability = {
+      id: 'workflow',
+      declareTools: () => [],
+      declareAgentProfiles: ({ enabledCapabilities }) =>
+        enabledCapabilities.workflow ? [researchProfile] : [],
+      instructions: (_names, audience, enabled) =>
+        audience === 'reply' && enabled?.workflow ? 'Workflow instructions' : null,
+      handles: () => false,
+      effectOf: () => 'session',
+      agentProfile: (name) => (name === 'deep' ? researchProfile : null),
+      run: async () => ({ status: 'error', content: 'unused' }),
+    }
+    let seenProfiles: readonly string[] = []
+    const consumerCap: ToolCapability = {
+      id: 'runner',
+      declareTools: ({ declaredProfilesSoFar }) => {
+        seenProfiles = (declaredProfilesSoFar ?? []).map((p) => p.id ?? '')
+        return [
+          {
+            name: 'run_child',
+            description: 'Run child.',
+            input_schema: { type: 'object', properties: {} },
+          },
+        ]
+      },
+      instructions: (names, audience) =>
+        audience === 'reply' && names.has('run_child') ? 'Runner instructions' : null,
+      handles: (name) => name === 'run_child',
+      effectOf: () => 'spawn',
+      run: async () => ({ status: 'ok', content: 'started' }),
+    }
+
+    // Put consumer BEFORE workflow to verify 2-pass profile collection is order-independent,
+    // and include a cycle in impliedCapabilities to verify termination.
+    const reg = createToolRegistry(
+      [consumerCap, webCap, workflowCap],
+      [{ requires: ['workflow', 'runner'], audience: 'reply', text: 'Workflow + Runner note.' }],
+      { workflow: ['web'], web: ['workflow'] }
+    )
+
+    // With workflow OFF and web OFF: web_find is omitted, no profiles, no workflow note.
+    const offTools = reg.declare({
+      questionText: 'hi',
+      enabledCapabilities: { workflow: false, web: false },
+    })
+    assert.deepEqual(
+      offTools.map((t) => t.name),
+      ['run_child']
+    )
+    assert.deepEqual(seenProfiles, [])
+    assert.deepEqual(
+      reg.instructions(new Set(['run_child']), 'reply', { workflow: false, web: false }),
+      ['Runner instructions']
+    )
+
+    // With workflow ON and web OFF: impliedCapabilities enables web for the turn, profile is
+    // visible to runner regardless of order, and composition note fires.
+    const onTools = reg.declare({
+      questionText: 'hi',
+      enabledCapabilities: { workflow: true, web: false },
+    })
+    assert.deepEqual(
+      onTools.map((t) => t.name),
+      ['run_child', 'web_find']
+    )
+    assert.deepEqual(seenProfiles, ['deep'])
+    assert.deepEqual(
+      reg.declareProfiles({
+        questionText: 'hi',
+        enabledCapabilities: { workflow: true, web: false },
+      }),
+      [researchProfile]
+    )
+    assert.deepEqual(
+      reg.instructions(new Set(['run_child', 'web_find']), 'reply', {
+        workflow: true,
+        web: false,
+      }),
+      [
+        'Runner instructions',
+        'Instructions for web',
+        'Workflow instructions',
+        'Workflow + Runner note.',
+      ]
+    )
+  })
 })

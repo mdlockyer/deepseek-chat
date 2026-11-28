@@ -6,6 +6,8 @@ export type {
   ActivityStepRenderProps,
   AgentProfileSpec,
   AgentSourceSpec,
+  AgentTaskResolution,
+  AgentToolResultEvidence,
   ArchiveFragment,
   CitedSourceMeta,
   CompactionLedgerSection,

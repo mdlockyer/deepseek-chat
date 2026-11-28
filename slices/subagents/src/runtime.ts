@@ -199,21 +199,26 @@ export const createReplySubagentRuntime = (options: {
 
     const allowedToolNames = new Set<string>()
     const childTools: ClientTool[] = []
-    for (const name of profile.tools) {
-      if (tools.effectOf(name) !== 'read' || tools.agentProfile(name) !== null) {
-        continue
-      }
-      const described = tools.describe(name, 'agent')
-      if (described) {
-        allowedToolNames.add(name)
-        childTools.push(described)
+    if (Array.isArray(profile.tools)) {
+      for (const name of profile.tools) {
+        if (tools.effectOf(name) !== 'read' || tools.agentProfile(name) !== null) {
+          continue
+        }
+        const described = tools.describe(name, 'agent')
+        if (described) {
+          allowedToolNames.add(name)
+          childTools.push(described)
+        }
       }
     }
     childTools.push(createChildPostTool(params))
-    childTools.push(withSummaryParam(profile.finish))
+    if (profile.finish) {
+      childTools.push(withSummaryParam(profile.finish))
+    }
 
+    const finishToolName = profile.finish?.name ?? 'finish'
     const orientation = buildSubagentOrientation({
-      finishTool: profile.finish.name,
+      finishTool: finishToolName,
       maxPosts: params.maxPostsPerChild,
       maxPostChars: params.maxPostChars,
       maxToolCalls: profile.limits.maxToolCalls,
@@ -425,7 +430,7 @@ export const createReplySubagentRuntime = (options: {
             tools: childTools,
             messages: initialMessages,
           },
-          finishTool: profile.finish.name,
+          finishTool: finishToolName,
           limits: profile.limits,
           ...(options.retry ? { retry: options.retry } : {}),
           runCalls: runChildCalls,

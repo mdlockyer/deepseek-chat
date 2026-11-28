@@ -31,7 +31,8 @@ const matchesAudience = (
  */
 export const createToolRegistry = (
   capabilities: readonly ToolCapability[],
-  compositionNotes: readonly CompositionPromptNote[] = []
+  compositionNotes: readonly CompositionPromptNote[] = [],
+  impliedCapabilities: Readonly<Record<string, readonly string[]>> = {}
 ): ToolRegistry => {
   const byId = new Map<string, ToolCapability>()
   for (const cap of capabilities) {
@@ -39,6 +40,30 @@ export const createToolRegistry = (
       throw new Error(`Duplicate ToolCapability id: "${cap.id}"`)
     }
     byId.set(cap.id, cap)
+  }
+
+  const resolveEnabledCapabilities = (
+    enabledCapabilities: Readonly<Record<string, boolean>>
+  ): Record<string, boolean> => {
+    const resolved: Record<string, boolean> = { ...enabledCapabilities }
+    const queue = Object.entries(resolved)
+      .filter(([, enabled]) => Boolean(enabled))
+      .map(([id]) => id)
+    const visited = new Set<string>(queue)
+    while (queue.length > 0) {
+      const current = queue.shift()
+      if (!current) {
+        continue
+      }
+      for (const implied of impliedCapabilities[current] ?? []) {
+        if (!visited.has(implied)) {
+          visited.add(implied)
+          resolved[implied] = true
+          queue.push(implied)
+        }
+      }
+    }
+    return resolved
   }
 
   const toggles: ComposerToggleDescriptor[] = capabilities.flatMap((cap) =>
@@ -65,16 +90,47 @@ export const createToolRegistry = (
     return null
   }
 
+  const collectProfiles = (
+    questionText: string,
+    effectiveEnabled: Readonly<Record<string, boolean>>
+  ): AgentProfileSpec[] => {
+    const profiles: AgentProfileSpec[] = []
+    for (const cap of capabilities) {
+      if (!cap.declareAgentProfiles) {
+        continue
+      }
+      const next = cap.declareAgentProfiles({
+        questionText,
+        enabledCapabilities: effectiveEnabled,
+        declaredToolsSoFar: [],
+        declaredProfilesSoFar: profiles,
+      })
+      for (const profile of next) {
+        profiles.push(profile)
+      }
+    }
+    return profiles
+  }
+
+  const declareProfiles = (turn: {
+    readonly questionText: string
+    readonly enabledCapabilities: Readonly<Record<string, boolean>>
+  }): AgentProfileSpec[] =>
+    collectProfiles(turn.questionText, resolveEnabledCapabilities(turn.enabledCapabilities))
+
   const declare = (turn: {
     readonly questionText: string
     readonly enabledCapabilities: Readonly<Record<string, boolean>>
   }): ToolDefinition[] => {
+    const effectiveEnabled = resolveEnabledCapabilities(turn.enabledCapabilities)
+    const declaredProfiles = collectProfiles(turn.questionText, effectiveEnabled)
     const declared: ToolDefinition[] = []
     for (const cap of capabilities) {
       const tools = cap.declareTools({
         questionText: turn.questionText,
-        enabledCapabilities: turn.enabledCapabilities,
+        enabledCapabilities: effectiveEnabled,
         declaredToolsSoFar: declared,
+        declaredProfilesSoFar: declaredProfiles,
       })
       for (const tool of tools) {
         declared.push(withSummaryParam(tool))
@@ -120,8 +176,12 @@ export const createToolRegistry = (
 
   const instructions = (
     declaredNames: ReadonlySet<string>,
-    audience: ToolCaller['kind']
+    audience: ToolCaller['kind'],
+    enabledCapabilities?: Readonly<Record<string, boolean>>
   ): string[] => {
+    const effectiveEnabled = enabledCapabilities
+      ? resolveEnabledCapabilities(enabledCapabilities)
+      : undefined
     const sections: string[] = []
     const activeIds = new Set<string>()
     for (const name of declaredNames) {
@@ -131,9 +191,12 @@ export const createToolRegistry = (
       }
     }
     for (const cap of capabilities) {
-      const section = cap.instructions(declaredNames, audience)
+      const section = cap.instructions(declaredNames, audience, effectiveEnabled)
       if (section && section.trim()) {
         sections.push(section)
+        if (effectiveEnabled?.[cap.id]) {
+          activeIds.add(cap.id)
+        }
       }
     }
     for (const note of compositionNotes) {
@@ -222,7 +285,9 @@ export const createToolRegistry = (
       }
       return out
     },
+    resolveEnabledCapabilities,
     declare,
+    declareProfiles,
     instructions,
     describe,
     capabilityIdOf,

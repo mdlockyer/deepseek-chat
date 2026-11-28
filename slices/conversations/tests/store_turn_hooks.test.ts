@@ -221,4 +221,90 @@ describe('conversations store: TurnLifecycleHooks and Spine facts', () => {
     assert.equal(last?.role === 'assistant' ? last.status : null, 'stopped')
     env.slice.dispose()
   })
+
+  it('snapshots balanced completed rounds for parallel forkMessages, strips lead thinking, and supplies declaredToolNames and settled enabledCapabilities', async () => {
+    const settledEnabled: Array<Readonly<Record<string, boolean>> | undefined> = []
+    const forkSnapshots: unknown[][] = []
+    const seenDeclaredSets: string[][] = []
+
+    const env = createStoreEnv({
+      toolNames: ['read_item', 'fork_child'],
+      effects: { read_item: 'read', fork_child: 'spawn' },
+      turnHooks: {
+        onTurnSettled: ({ enabledCapabilities }) => {
+          settledEnabled.push(enabledCapabilities)
+        },
+      },
+    })
+    await env.slice.commands.init()
+
+    let round = 0
+    env.respondWith(() => {
+      round += 1
+      if (round === 1) {
+        return {
+          thinking: 'Lead private reasoning round 1',
+          calls: [{ name: 'read_item', input: { id: 1 } }],
+        }
+      }
+      if (round === 2) {
+        return {
+          thinking: 'Lead private reasoning round 2',
+          calls: [
+            { name: 'read_item', input: { id: 2 } },
+            { name: 'fork_child', input: { branch: 'A' } },
+            { name: 'fork_child', input: { branch: 'B' } },
+          ],
+        }
+      }
+      return { text: 'Synthesized after forks.' }
+    })
+
+    env.runToolsWith(async (call, ctx) => {
+      seenDeclaredSets.push([...(ctx.declaredToolNames ?? [])].sort())
+      if (call.name === 'fork_child') {
+        forkSnapshots.push([...(ctx.forkMessages?.() ?? [])])
+        return { content: `started:${JSON.stringify(call.input)}`, status: 'ok' }
+      }
+      return { content: `read:${JSON.stringify(call.input)}`, status: 'ok' }
+    })
+
+    await say(env, null, 'Check fork safety')
+
+    assert.equal(forkSnapshots.length, 2, 'both parallel fork_child calls snapshotted')
+    assert.deepEqual(seenDeclaredSets[0], ['fork_child', 'read_item'])
+    assert.equal(settledEnabled.length, 1)
+    assert.ok(settledEnabled[0], 'onTurnSettled receives enabledCapabilities map')
+
+    for (const messages of forkSnapshots) {
+      // Every tool_use in the forked prefix must have a matching tool_result, and zero thinking
+      // blocks may leak into the child fork.
+      const toolUseIds = new Set<string>()
+      const toolResultIds = new Set<string>()
+      for (const msg of messages as Array<{ role: string; content: unknown }>) {
+        if (!Array.isArray(msg.content)) {
+          continue
+        }
+        for (const block of msg.content as Array<{
+          type: string
+          id?: string
+          tool_use_id?: string
+        }>) {
+          assert.notEqual(block.type, 'thinking', 'lead thinking stripped from forkMessages')
+          if (block.type === 'tool_use' && block.id) {
+            toolUseIds.add(block.id)
+          }
+          if (block.type === 'tool_result' && block.tool_use_id) {
+            toolResultIds.add(block.tool_use_id)
+          }
+        }
+      }
+      assert.equal(toolUseIds.size, 1, 'only completed Round 1 tool_use is in the fork')
+      assert.deepEqual(toolResultIds, toolUseIds, 'every tool_use in fork has its tool_result')
+      const lastMsg = messages.at(-1) as { role?: string } | undefined
+      assert.equal(lastMsg?.role, 'user', 'fork ends cleanly on a user message')
+    }
+
+    env.slice.dispose()
+  })
 })

@@ -222,7 +222,9 @@ describe('app wiring: composed ToolRegistry', () => {
           !profile.system.includes('—'),
           `${name} profile system must not contain em dashes`
         )
-        assertSchemaNoEmDash(profile.finish.input_schema, `${name}.finish`)
+        if (profile.finish) {
+          assertSchemaNoEmDash(profile.finish.input_schema, `${name}.finish`)
+        }
       }
       const described = tools.describe(name, 'reply')
       assert.ok(described, `${name} is describable`)
@@ -252,18 +254,20 @@ describe('app wiring: composed ToolRegistry', () => {
       if (profile) {
         checkedProfiles += 1
         assert.equal(tools.effectOf(name), 'spawn', `${name} has effect spawn`)
-        for (const toolName of profile.tools) {
-          assert.ok(tools.describe(toolName, 'agent'), `${name}: tool ${toolName} exists`)
-          assert.equal(
-            tools.effectOf(toolName),
-            'read',
-            `${name}: tool ${toolName} has effect read`
-          )
-          assert.equal(
-            tools.agentProfile(toolName),
-            null,
-            `${name}: tool ${toolName} is not a subagent`
-          )
+        if (Array.isArray(profile.tools)) {
+          for (const toolName of profile.tools) {
+            assert.ok(tools.describe(toolName, 'agent'), `${name}: tool ${toolName} exists`)
+            assert.equal(
+              tools.effectOf(toolName),
+              'read',
+              `${name}: tool ${toolName} has effect read`
+            )
+            assert.equal(
+              tools.agentProfile(toolName),
+              null,
+              `${name}: tool ${toolName} is not a subagent`
+            )
+          }
         }
       }
     }
