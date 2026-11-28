@@ -2,13 +2,45 @@
   .detail {
     display: flex;
     flex-direction: column;
-    gap: var(--ui-space-2);
+    gap: var(--ui-space-2-5);
   }
 
-  .summary {
+  .metaBar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ui-space-2);
+    flex-wrap: wrap;
+  }
+
+  .metaBadge {
+    display: inline-flex;
+    align-items: center;
+    padding: var(--ui-space-0-5) var(--ui-space-2);
+    border-radius: var(--ui-radius-pill);
+    background: var(--ui-surface-sunken);
+    font: var(--ui-type-micro);
+    color: var(--ui-text-secondary);
+  }
+
+  .brief {
     font: var(--ui-type-caption);
     color: var(--ui-text-secondary);
     word-break: break-word;
+    white-space: pre-wrap;
+  }
+
+  .section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-1-5);
+    padding-top: var(--ui-space-2);
+    border-top: 1px solid var(--ui-border-subtle);
+  }
+
+  .sectionHeading {
+    font: var(--ui-type-micro);
+    color: var(--ui-text-muted);
   }
 
   .steps {
@@ -21,7 +53,40 @@
     color: var(--ui-text-secondary);
   }
 
+  .stepItem {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-0-5);
+  }
+
+  .stepHeader {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--ui-space-2);
+  }
+
   .stepRow {
+    word-break: break-word;
+  }
+
+  .stepRowError {
+    color: var(--ui-danger-text);
+  }
+
+  .stepBadge {
+    flex-shrink: 0;
+    font: var(--ui-type-micro);
+    color: var(--ui-text-muted);
+  }
+
+  .stepBadgeError {
+    color: var(--ui-danger-text);
+  }
+
+  .stepErrorLine {
+    font: var(--ui-type-micro);
+    color: var(--ui-danger-text);
     word-break: break-word;
   }
 
@@ -31,17 +96,53 @@
     word-break: break-word;
   }
 
-  .board {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ui-space-1-5);
-    padding-top: var(--ui-space-2);
-    border-top: 1px solid var(--ui-border-subtle);
+  .disclosureButton {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ui-space-1);
+    min-height: var(--ui-control-xs);
+    padding: var(--ui-space-0-5) var(--ui-space-1-5);
+    margin-left: calc(var(--ui-space-1-5) * -1);
+    border: 0;
+    border-radius: var(--ui-radius-sm);
+    background: transparent;
+    color: var(--ui-text-secondary);
+    font: var(--ui-type-caption-strong);
+    cursor: pointer;
+    align-self: flex-start;
+    transition: background var(--ui-duration-fast) var(--ui-ease-standard);
   }
 
-  .boardHeading {
-    font: var(--ui-type-micro);
+  .disclosureButton:hover {
+    background: var(--ui-interactive-hover);
+    color: var(--ui-text-primary);
+  }
+
+  .disclosureButton:active {
+    background: var(--ui-interactive-active);
+  }
+
+  .disclosureButton:focus-visible {
+    outline: none;
+    box-shadow: var(--ui-focus-ring);
+  }
+
+  .disclosureIcon {
+    display: inline-flex;
+    align-items: center;
     color: var(--ui-text-muted);
+  }
+
+  .markdownBody {
+    padding-left: var(--ui-space-3);
+    border-left: 1px solid var(--ui-border-subtle);
+    font: var(--ui-type-caption);
+    color: var(--ui-text-primary);
+    word-break: break-word;
+  }
+
+  .reasoningBody {
+    color: var(--ui-text-secondary);
   }
 
   .noteList {
@@ -59,9 +160,21 @@
     font: var(--ui-type-caption);
   }
 
+  .noteHeader {
+    display: flex;
+    align-items: baseline;
+    gap: var(--ui-space-1-5);
+    flex-wrap: wrap;
+  }
+
   .noteKind {
     font: var(--ui-type-micro);
     color: var(--ui-text-secondary);
+  }
+
+  .noteAuthor {
+    font: var(--ui-type-micro);
+    color: var(--ui-text-muted);
   }
 
   .noteBody {

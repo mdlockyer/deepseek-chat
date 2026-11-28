@@ -11,6 +11,7 @@ import type {
   ToolRunContext,
   ToolRunResult,
 } from '@deepseek-chat/lib-tools'
+import type { KeyValueStore } from '@deepseek-chat/spine/ports'
 import type { EventLog } from '@deepseek-chat/spine/runtime'
 
 export type SubagentsParams = {
@@ -93,14 +94,22 @@ export type AgentRunState =
       readonly status: 'failed'
       readonly error: { readonly kind: ApiErrorKind; readonly message: string }
     }
-  | { readonly status: 'stopped'; readonly reason: 'user' | 'interrupted' | 'roundLimit' }
+  | {
+      readonly status: 'stopped'
+      readonly reason: 'user' | 'lead' | 'interrupted' | 'roundLimit'
+    }
 
 export type AgentRun = {
   readonly runId: string
   readonly profile: string
   readonly label?: string
+  readonly title?: string
+  readonly context?: 'clean' | 'fork'
+  readonly taskPreview?: string
   readonly startedBy: string
   readonly summary?: string
+  readonly startedAt?: number
+  readonly endedAt?: number
   readonly state: AgentRunState
   readonly blocks: ChildBlock[]
   readonly usage?: MessageUsage
@@ -119,7 +128,9 @@ export type BoardPost =
       readonly id: string
       readonly author: PostAuthor
       readonly text: string
-      readonly url: string
+      readonly source?: string
+      /** Legacy alias retained for persisted board posts written before general subagents. */
+      readonly url?: string
     }
   | {
       readonly kind: 'question'
@@ -145,9 +156,17 @@ export type SubagentsReplyState = {
 /** Narrow tool-host view consumed by subagents to discover profiles and run child read tools. */
 export type SubagentsToolHost = {
   describe(name: string, audience: ToolCaller['kind']): ToolDefinition | null
-  instructions(declaredNames: ReadonlySet<string>, audience: ToolCaller['kind']): string[]
+  instructions(
+    declaredNames: ReadonlySet<string>,
+    audience: ToolCaller['kind'],
+    enabledCapabilities?: Readonly<Record<string, boolean>>
+  ): string[]
   effectOf(name: string): ToolEffect
   agentProfile(name: string): AgentProfileSpec | null
+  declareProfiles?(turn: {
+    readonly questionText: string
+    readonly enabledCapabilities: Readonly<Record<string, boolean>>
+  }): AgentProfileSpec[]
   run(call: ToolCallRecord, ctx: ToolRunContext): Promise<ToolRunResult>
 }
 
@@ -156,6 +175,8 @@ export type SubagentsSliceDeps = {
   readonly provider: ModelProvider
   /** Read-only host of non-subagent capabilities (makes recursive subagent spawning impossible). */
   readonly toolHost: SubagentsToolHost
+  /** Optional key-value store persisting the `chat-demo:subagents` Settings switch (defaults to enabled). */
+  readonly store?: KeyValueStore
   readonly params?: Partial<SubagentsParams>
   readonly newId?: () => string
 }
