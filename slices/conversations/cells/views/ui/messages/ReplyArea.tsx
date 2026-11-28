@@ -94,6 +94,11 @@ export const ReplyArea = memo(function ReplyArea({
     target.messageId === message.id &&
     target.tab === 'activity'
   const [expanded, setExpanded] = useState(false)
+  const [cachedTracks, setCachedTracks] = useState<{
+    tracks: LiveTrack[]
+    overflow: number
+  }>({ tracks: [], overflow: 0 })
+  const [cachedDetail, setCachedDetail] = useState<string | null>(null)
   const follow = useScrollFollow()
 
   const tick = useTicker(streaming, 1000)
@@ -108,6 +113,22 @@ export const ReplyArea = memo(function ReplyArea({
     locale
   )
   const notes = getFrontStageNotes(view)
+
+  const liveTracks = strip.mode === 'live' ? strip.liveTracks : null
+  const overflowTracks = strip.mode === 'live' ? strip.overflowTracks : 0
+  const liveDetail = strip.mode === 'live' ? strip.detail : null
+
+  useLayoutEffect(() => {
+    if (liveTracks && liveTracks.length > 0) {
+      setCachedTracks({ tracks: liveTracks, overflow: overflowTracks })
+    }
+  }, [liveTracks, overflowTracks])
+
+  useLayoutEffect(() => {
+    if (liveDetail) {
+      setCachedDetail(liveDetail)
+    }
+  }, [liveDetail])
 
   if (strip.mode === 'hidden' && notes.length === 0) {
     return null
@@ -162,7 +183,7 @@ export const ReplyArea = memo(function ReplyArea({
             <span className={styles.iconSlot}>
               <WhaleLoader width={strip.waitingForUser ? 15 : 16} still={strip.waitingForUser} />
             </span>
-            <SwapLabel swapKey={`live:${strip.headline}`} className={styles.headline}>
+            <SwapLabel swapKey={`live:${strip.headlineKey}`} className={styles.headline}>
               {strip.headline}
             </SwapLabel>
             <span
@@ -189,69 +210,84 @@ export const ReplyArea = memo(function ReplyArea({
             }}
           </Reveal>
 
-          {strip.liveTracks.length > 0 || strip.detail ? (
-            <Reveal open={!expanded}>
-              {() =>
-                strip.liveTracks.length > 0 ? (
-                  <div className={styles.liveTracks} role="status" aria-live="polite">
-                    {strip.liveTracks.map((track) => {
-                      const isRunning = track.status === 'running'
-                      const isFailed = track.status === 'failed'
-                      const isSettled = !isRunning && !isFailed
-                      const showDetail = (isRunning || isFailed) && Boolean(track.detail)
-                      const statusText = trackStatusLabel(track)
-                      return (
-                        <button
-                          key={track.id}
-                          type="button"
-                          className={clsx(
-                            styles.liveTrackRow,
-                            isSettled && styles.liveTrackSettled,
-                            isFailed && styles.liveTrackFailed
-                          )}
-                          onClick={() =>
-                            track.callId ? inspectActivity(track.callId) : toggleExpanded()
-                          }
-                        >
-                          <span className={styles.liveTrackMain}>
-                            <span className={styles.liveTrackLabel}>{track.label}</span>
-                            {showDetail ? (
-                              <span className={styles.liveTrackDetail}>{track.detail}</span>
-                            ) : null}
-                          </span>
-                          {statusText ? (
-                            <span
-                              className={clsx(
-                                styles.liveTrackStatus,
-                                isFailed && styles.liveTrackStatusError
-                              )}
-                            >
-                              {statusText}
-                            </span>
-                          ) : null}
-                        </button>
-                      )
-                    })}
-                    {strip.overflowTracks > 0 ? (
-                      <button
-                        type="button"
-                        className={styles.liveTrackOverflow}
-                        onClick={() => inspectActivity()}
-                      >
-                        {t('activityMoreTracks', { count: strip.overflowTracks })}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : strip.detail ? (
-                  <div className={styles.liveDetailRail} role="status" aria-live="polite">
-                    <button type="button" className={styles.liveDetail} onClick={toggleExpanded}>
-                      {strip.detail}
-                    </button>
-                  </div>
-                ) : null
+          <Reveal open={!expanded && strip.liveTracks.length > 0}>
+            {() => {
+              const shownTracks =
+                strip.liveTracks.length > 0 ? strip.liveTracks : cachedTracks.tracks
+              const shownOverflow =
+                strip.liveTracks.length > 0 ? strip.overflowTracks : cachedTracks.overflow
+              if (shownTracks.length === 0) {
+                return null
               }
-            </Reveal>
-          ) : null}
+              return (
+                <div className={styles.liveTracks} role="status" aria-live="polite">
+                  {shownTracks.map((track) => {
+                    const isRunning = track.status === 'running'
+                    const isFailed = track.status === 'failed'
+                    const isSettled = !isRunning && !isFailed
+                    const showDetail = (isRunning || isFailed) && Boolean(track.detail)
+                    const statusText = trackStatusLabel(track)
+                    return (
+                      <button
+                        key={track.id}
+                        type="button"
+                        className={clsx(
+                          styles.liveTrackRow,
+                          isSettled && styles.liveTrackSettled,
+                          isFailed && styles.liveTrackFailed
+                        )}
+                        onClick={() =>
+                          track.callId ? inspectActivity(track.callId) : toggleExpanded()
+                        }
+                      >
+                        <span className={styles.liveTrackMain}>
+                          <span className={styles.liveTrackLabel}>{track.label}</span>
+                          {showDetail ? (
+                            <span className={styles.liveTrackDetail}>{track.detail}</span>
+                          ) : null}
+                        </span>
+                        {statusText ? (
+                          <span
+                            className={clsx(
+                              styles.liveTrackStatus,
+                              isFailed && styles.liveTrackStatusError
+                            )}
+                          >
+                            {statusText}
+                          </span>
+                        ) : null}
+                      </button>
+                    )
+                  })}
+                  {shownOverflow > 0 ? (
+                    <button
+                      type="button"
+                      className={styles.liveTrackOverflow}
+                      onClick={() => inspectActivity()}
+                    >
+                      {t('activityMoreTracks', { count: shownOverflow })}
+                    </button>
+                  ) : null}
+                </div>
+              )
+            }}
+          </Reveal>
+
+          <Reveal open={!expanded && strip.liveTracks.length === 0 && Boolean(strip.detail)}>
+            {() => {
+              const shownDetail = strip.detail ?? cachedDetail
+              if (!shownDetail) {
+                return null
+              }
+              return (
+                <div className={styles.liveDetailRail} role="status" aria-live="polite">
+                  <button type="button" className={styles.liveDetail} onClick={toggleExpanded}>
+                    {shownDetail}
+                  </button>
+                </div>
+              )
+            }}
+          </Reveal>
         </div>
       ) : strip.mode === 'settled' ? (
         <div className={styles.liveWrap}>

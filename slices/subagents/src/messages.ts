@@ -4,6 +4,8 @@ export const subagentsMessages = defineMessages({
   'zh-CN': {
     phaseTitle: '子代理协作',
     liveWorking: '子代理运行中',
+    liveWorkingOne: '1 个子代理运行中',
+    liveWorkingMany: '{count} 个子代理运行中',
     countOne: '1 个子代理',
     countMany: '{count} 个子代理',
     statusRunning: '进行中',
@@ -33,6 +35,8 @@ export const subagentsMessages = defineMessages({
   'en-US': {
     phaseTitle: 'Subagents',
     liveWorking: 'Running subagents',
+    liveWorkingOne: 'Running 1 subagent',
+    liveWorkingMany: 'Running {count} subagents',
     countOne: '1 subagent',
     countMany: '{count} subagents',
     statusRunning: 'Running',

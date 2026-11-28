@@ -250,6 +250,8 @@ export type ToolStepSummary = {
   readonly tally?: ToolStepTally
   /** Optional compact parallel live tracks (e.g. concurrent child agents). */
   readonly liveTracks?: readonly LiveTrack[]
+  /** Optional headline formatter while one or more `liveTracks` are running. */
+  readonly liveTrackVerb?: (runningCount: number) => string
   /** True when the step is paused waiting for user input (renders paused mark instead of active loader). */
   readonly waitingForUser?: boolean
   /** True for plumbing steps that should be folded out of the Activity timeline. */

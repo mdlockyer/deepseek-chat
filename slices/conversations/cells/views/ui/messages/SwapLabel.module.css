@@ -4,13 +4,23 @@
     display: inline-flex;
     align-items: center;
     min-width: 0;
+    overflow: visible;
+  }
+
+  /* Clips only the incoming label while width eases, so the outgoing copy fades out cleanly
+     without being sliced mid-word when shrinking to a shorter label. */
+  .incomingSlot {
+    display: inline-flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
     overflow: hidden;
   }
 
-  /* While the width eases, the new text is clipped by the root rather than ellipsized. */
+  /* Overlapping crossfade: incoming starts immediately as outgoing fades out (no blank gap). */
   .incoming {
     flex-shrink: 0;
-    animation: swap-in var(--ui-duration-normal) var(--ui-ease-fade) var(--ui-duration-fast) both;
+    animation: swap-in var(--ui-duration-normal) var(--ui-ease-fade) both;
   }
 
   .outgoing {

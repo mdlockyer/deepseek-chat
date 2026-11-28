@@ -319,6 +319,10 @@ export const createSubagentsPresenter = (deps: SubagentsPresenterDeps = {}): Too
   return {
     summarize: (call, result, { streaming, capabilityState, locale }) => {
       const state = isSubagentsReplyState(capabilityState) ? capabilityState : null
+      const liveTrackVerb = (count: number) =>
+        subagentsMessages.translate(locale, count === 1 ? 'liveWorkingOne' : 'liveWorkingMany', {
+          count,
+        })
       if (
         call.name === WAIT_TOOL_NAME ||
         call.name === POST_TOOL_NAME ||
@@ -328,6 +332,7 @@ export const createSubagentsPresenter = (deps: SubagentsPresenterDeps = {}): Too
         return {
           lane: 'subagents',
           liveVerb: subagentsMessages.translate(locale, 'liveWorking'),
+          liveTrackVerb,
           hiddenInTimeline: true,
           stillRunning: running && streaming,
           liveTracks: state ? state.agents.map(toLiveTrack) : undefined,
@@ -359,6 +364,7 @@ export const createSubagentsPresenter = (deps: SubagentsPresenterDeps = {}): Too
         lane: 'subagents',
         icon: <IconThinkOutline14 />,
         liveVerb: subagentsMessages.translate(locale, 'liveWorking'),
+        liveTrackVerb,
         detail: agent ? displayNameOf(agent) : undefined,
         ...(meta ? { meta } : {}),
         hasDetail,

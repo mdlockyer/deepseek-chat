@@ -87,7 +87,9 @@ IndexedDB `deepseek-sessions`), optional `tools` (`ToolRegistry`), optional `act
 9. **Front Stage & inline trace.** Delivered files deduplicate by `path ?? name` at latest version
    in first-seen order once streaming ends. Tool `images` promote to Front Stage only when no
    `previewImages` exist. `buildTurnWorkStrip` produces middot-free summaries from
-   `ToolStepPresenter.summarize` and `frontStageNote` without escalating recovered mid-turn errors.
+   `ToolStepPresenter.summarize` and `frontStageNote` without escalating recovered mid-turn errors,
+   preserving creation order for `liveTracks`, keeping unknown tool calls out of the live headline,
+   and clearing completed-tool subtitles once the turn returns to thinking.
    Post-tool streaming text is held briefly (`holdsNarration`) so mid-turn narration does not flash as
    the final answer. Bounded inline traces retain running steps chronologically and open the
    Activity inspector focused on the clicked `callId`.

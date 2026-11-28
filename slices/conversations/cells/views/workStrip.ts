@@ -17,6 +17,7 @@ export type TurnWorkStripState =
   | {
       mode: 'live'
       headline: string
+      headlineKey: string
       detail: string | null
       liveTracks: LiveTrack[]
       overflowTracks: number
@@ -136,16 +137,47 @@ const formatTallies = (
   return `${labels.slice(0, -1).join(translate(locale, 'activityListSeparator'))}${translate(locale, 'activityListLastSeparator')}${labels.at(-1)}`
 }
 
+const selectLiveTracks = (
+  tracks: readonly LiveTrack[],
+  maxVisible = MAX_LIVE_TRACKS
+): { visible: LiveTrack[]; overflow: number } => {
+  if (!tracks.some((track) => track.status === 'running')) {
+    return { visible: [], overflow: 0 }
+  }
+  if (tracks.length <= maxVisible) {
+    return { visible: [...tracks], overflow: 0 }
+  }
+
+  const selected = new Set<number>()
+  for (let i = 0; i < tracks.length && selected.size < maxVisible; i += 1) {
+    if (tracks[i].status === 'running') {
+      selected.add(i)
+    }
+  }
+  for (let i = 0; i < tracks.length && selected.size < maxVisible; i += 1) {
+    if (!selected.has(i)) {
+      selected.add(i)
+    }
+  }
+
+  const visible = [...selected].sort((a, b) => a - b).map((index) => tracks[index])
+  return {
+    visible,
+    overflow: Math.max(0, tracks.length - visible.length),
+  }
+}
+
 const liveHeadlineAndDetail = (
   view: ReplyView,
   tracks: readonly LiveTrack[],
   stalled: boolean,
   locale?: Locale
-): { headline: string; detail: string | null; waitingForUser: boolean } => {
+): { headline: string; headlineKey: string; detail: string | null; waitingForUser: boolean } => {
   const last = view.steps.at(-1)
   if (last?.type === 'tool' && last.summary?.waitingForUser && showsRunning(last)) {
     return {
       headline: last.summary.liveVerb,
+      headlineKey: `waiting:${last.summary.lane}`,
       detail: last.rawSummary ?? last.summary.detail ?? null,
       waitingForUser: true,
     }
@@ -156,11 +188,16 @@ const liveHeadlineAndDetail = (
     const trackStep = [...view.steps]
       .reverse()
       .find((s): s is ToolStep => s.type === 'tool' && Boolean(s.summary?.liveTracks?.length))
+    const headline =
+      trackStep?.summary?.liveTrackVerb?.(runningTracks.length) ??
+      translate(
+        locale,
+        runningTracks.length === 1 ? 'activityLiveParallelOne' : 'activityLiveParallelCount',
+        { count: runningTracks.length }
+      )
     return {
-      headline:
-        runningTracks.length > 1
-          ? translate(locale, 'activityLiveParallelCount', { count: runningTracks.length })
-          : (trackStep?.summary?.liveVerb ?? translate(locale, 'replyWorking')),
+      headline,
+      headlineKey: `tracks:${trackStep?.summary?.lane ?? 'parallel'}`,
       detail: null,
       waitingForUser: false,
     }
@@ -170,29 +207,31 @@ const liveHeadlineAndDetail = (
     .reverse()
     .find((s) => !(s.type === 'tool' && s.summary?.hiddenInTimeline) && showsRunning(s))
   if (active?.type === 'tool') {
-    return {
-      headline: active.summary?.liveVerb ?? active.call.name,
-      detail: active.rawSummary ?? active.summary?.detail ?? null,
-      waitingForUser: Boolean(active.summary?.waitingForUser),
-    }
-  }
-
-  let recentDetail: string | null = null
-  for (let i = view.steps.length - 1; i >= 0; i -= 1) {
-    const step: Step = view.steps[i]
-    if (step.type === 'tool' && !step.summary?.hiddenInTimeline) {
-      const text = step.rawSummary ?? step.summary?.detail
-      if (text) {
-        recentDetail = text
-        break
+    let detail: string | null = active.rawSummary ?? active.summary?.detail ?? null
+    if (!detail) {
+      for (let i = view.steps.length - 1; i >= 0; i -= 1) {
+        const step: Step = view.steps[i]
+        if (step.type === 'tool' && !step.summary?.hiddenInTimeline && showsRunning(step)) {
+          const text = step.rawSummary ?? step.summary?.detail
+          if (text) {
+            detail = text
+            break
+          }
+        }
       }
+    }
+    return {
+      headline: active.summary?.liveVerb ?? translate(locale, 'replyWorking'),
+      headlineKey: `tool:${active.summary?.lane ?? 'working'}`,
+      detail,
+      waitingForUser: Boolean(active.summary?.waitingForUser),
     }
   }
 
   return {
     headline: translate(locale, 'messageThinking'),
-    detail:
-      stalled && needsWorkingIndicator(view) ? translate(locale, 'replyWorking') : recentDetail,
+    headlineKey: 'thinking',
+    detail: stalled && needsWorkingIndicator(view) ? translate(locale, 'replyWorking') : null,
     waitingForUser: false,
   }
 }
@@ -224,6 +263,7 @@ export const buildTurnWorkStrip = (
     return {
       mode: 'live',
       headline: translate(locale, 'compactingConversation'),
+      headlineKey: 'compacting',
       detail: null,
       liveTracks: [],
       overflowTracks: 0,
@@ -248,25 +288,21 @@ export const buildTurnWorkStrip = (
   const anyToolRunning = view.steps.some((step) => showsRunning(step))
 
   if (streaming && (!hasResponse || anyToolRunning)) {
-    const { headline, detail, waitingForUser } = liveHeadlineAndDetail(
+    const { headline, headlineKey, detail, waitingForUser } = liveHeadlineAndDetail(
       view,
       tracks,
       stalled,
       locale
     )
-    const hasRunningTracks = tracks.some((t) => t.status === 'running')
-    const orderedTracks = hasRunningTracks
-      ? [
-          ...tracks.filter((t) => t.status === 'running'),
-          ...tracks.filter((t) => t.status !== 'running'),
-        ]
-      : []
-    const liveTracks = orderedTracks.slice(0, MAX_LIVE_TRACKS)
-    const overflowTracks = Math.max(0, orderedTracks.length - liveTracks.length)
+    const { visible: liveTracks, overflow: overflowTracks } = selectLiveTracks(
+      tracks,
+      MAX_LIVE_TRACKS
+    )
 
     return {
       mode: 'live',
       headline,
+      headlineKey,
       detail: liveTracks.length > 0 ? null : detail,
       liveTracks,
       overflowTracks,

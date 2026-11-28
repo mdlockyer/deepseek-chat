@@ -221,6 +221,8 @@ describe('slice-subagents: general-purpose subagent, attenuation, straggler stop
     assert.equal(summary?.detail, 'Skeptic review')
     assert.equal(summary?.liveTracks?.[0]?.label, 'Skeptic review')
     assert.equal(summary?.liveTracks?.[0]?.callId, 'call-pure-1')
+    assert.equal(summary?.liveTrackVerb?.(1), 'Running 1 subagent')
+    assert.equal(summary?.liveTrackVerb?.(3), 'Running 3 subagents')
 
     // Compaction ledger records the completed run by title
     const ledger = slice.capability.buildCompactionLedger?.([], [replyState])
