@@ -1199,3 +1199,24 @@ export const IconChevronUpOutline14 = () => (
     />
   </svg>
 )
+
+/** Compass glyph for Deep Research mode. */
+export const IconDeepResearchOutline14 = () => (
+  <svg
+    aria-hidden="true"
+    focusable="false"
+    width={14}
+    height={14}
+    viewBox="0 0 14 14"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+  >
+    <circle cx={7} cy={7} r={5.25} stroke="currentColor" strokeWidth={1.25} />
+    <path
+      d="M9.35 4.65L7.95 7.95L4.65 9.35L6.05 6.05L9.35 4.65Z"
+      stroke="currentColor"
+      strokeWidth={1.15}
+      strokeLinejoin="round"
+    />
+  </svg>
+)

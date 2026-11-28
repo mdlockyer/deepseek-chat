@@ -68,6 +68,12 @@
       "path": "./slices/conversations/tsconfig.test.json"
     },
     {
+      "path": "./slices/deep-research"
+    },
+    {
+      "path": "./slices/deep-research/tsconfig.test.json"
+    },
+    {
       "path": "./slices/history-backup"
     },
     {
