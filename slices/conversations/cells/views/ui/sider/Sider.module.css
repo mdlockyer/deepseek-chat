@@ -239,9 +239,15 @@
     inset: calc((var(--ui-panel-header-height) - var(--ui-control-lg)) / 2) 0;
     border-radius: var(--ui-radius-pill);
     background: var(--ui-surface-overlay);
-    box-shadow: var(--ui-elevation-2);
+    box-shadow: var(--ui-elevation-1);
     pointer-events: none;
-    transition: opacity var(--ui-duration-panel-close) var(--ui-ease-panel);
+    transition:
+      opacity var(--ui-duration-panel-close) var(--ui-ease-panel),
+      box-shadow var(--ui-duration-slow) ease;
+  }
+
+  .toolbar:not(.toolbarExpanded):hover::before {
+    box-shadow: var(--ui-elevation-2);
   }
 
   .toolbarExpanded::before {
