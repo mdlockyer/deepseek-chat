@@ -36,7 +36,7 @@
     "active": true,
     "targets": "all",
     "macOS": {
-      "bundleVersion": "4",
+      "bundleVersion": "5",
       "entitlements": "Entitlements.plist",
       "hardenedRuntime": true,
       "infoPlist": "Info.plist",
