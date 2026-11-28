@@ -135,12 +135,6 @@
     line-height: var(--ui-leading-sm);
   }
 
-  .sourcesChevron {
-    display: inline-flex;
-    align-items: center;
-    color: var(--ui-text-muted);
-  }
-
   @media (pointer: coarse) {
     .summary {
       min-height: var(--ui-control-xl);
