@@ -308,4 +308,84 @@ describe('conversations store: TurnLifecycleHooks and Spine facts', () => {
 
     env.slice.dispose()
   })
+
+  it('invokes onTurnSettled exactly once across user abort, roundLimit, interrupted, and done, and preserves Round-0 continueReply in forkMessages', async () => {
+    const settledEvents: string[] = []
+    const forkSnapshots: unknown[][] = []
+    const env = createStoreEnv({
+      toolNames: ['step_tool', 'fork_child'],
+      effects: { step_tool: 'read', fork_child: 'spawn' },
+      params: { toolRoundLimit: 1 },
+      turnHooks: {
+        onTurnSettled: ({ reason }) => {
+          settledEvents.push(reason)
+        },
+      },
+    })
+    await env.slice.commands.init()
+
+    // 1. User abort invokes onTurnSettled('user') exactly once.
+    env.respondWith(() => ({ calls: [{ name: 'step_tool', input: {} }] }))
+    env.runToolsWith(async (_call, ctx) => {
+      env.slice.stopReply(ctx.sessionId)
+      return { content: 'aborted', status: 'aborted' }
+    })
+    await say(env, null, 'Abort once check')
+    assert.deepEqual(settledEvents, ['user'])
+
+    // 2. Round limit invokes onTurnSettled('roundLimit') exactly once.
+    settledEvents.length = 0
+    env.respondWith(() => ({ calls: [{ name: 'step_tool', input: {} }] }))
+    env.runToolsWith(async () => ({ content: 'ok', status: 'ok' }))
+    env.slice.commands.newChat()
+    await say(env, null, 'Round limit check')
+    assert.deepEqual(settledEvents, ['roundLimit'])
+
+    // 3. Provider interruption invokes onTurnSettled('interrupted') once.
+    settledEvents.length = 0
+    env.respondWith(() => ({ errorStatus: 500, errorMessage: 'boom' }))
+    env.slice.commands.newChat()
+    await say(env, null, 'Error check')
+    assert.deepEqual(settledEvents, ['interrupted'])
+
+    // 4. Round-0 fork during continueReply includes partial continued text + CONTINUE_PROMPT without thinking.
+    settledEvents.length = 0
+    env.slice.commands.newChat()
+    env.respondWith(() => ({ text: 'Part 1 of the analysis.', stopReason: 'max_tokens' }))
+    await say(env, null, 'Start long answer')
+    const contSid = env.slice.getState().activeId
+    assert.ok(contSid)
+    const partialReply = env.slice.getChatMessages(contSid).at(-1)
+    assert.equal(partialReply?.role, 'assistant')
+    assert.ok(partialReply?.id)
+
+    let contRound = 0
+    env.respondWith(() => {
+      contRound += 1
+      if (contRound === 1) {
+        return {
+          thinking: 'Lead thinking on continue',
+          calls: [{ name: 'fork_child', input: { task: 'Check continuation' } }],
+        }
+      }
+      return { text: ' Part 2 completed.' }
+    })
+    env.runToolsWith(async (_call, ctx) => {
+      forkSnapshots.push([...(ctx.forkMessages?.() ?? [])])
+      return { content: 'forked', status: 'ok' }
+    })
+
+    env.slice.commands.continueReply(contSid, partialReply.id)
+    await env.slice.commands.whenIdle()
+
+    assert.deepEqual(settledEvents, ['done', 'done'])
+    assert.equal(forkSnapshots.length, 1)
+    const serializedFork = JSON.stringify(forkSnapshots[0])
+    assert.match(serializedFork, /Part 1 of the analysis\./)
+    assert.ok(!serializedFork.includes('Lead thinking on continue'))
+    const lastForkMsg = forkSnapshots[0]?.at(-1) as { role?: string } | undefined
+    assert.equal(lastForkMsg?.role, 'user')
+
+    env.slice.dispose()
+  })
 })

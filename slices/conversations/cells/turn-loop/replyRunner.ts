@@ -453,6 +453,7 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
       tools: CreateMessageRequest['tools']
       history: Message[]
       question: UserMessage
+      continueReply?: AssistantMessage
       declaredClientNames: ReadonlySet<string>
       inlineBlobs?: ReadonlyMap<string, InlineAttachmentData>
     } | null = null
@@ -650,6 +651,8 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
               )
               return toRequestMessages(history, lastTurnContext?.question ?? request.question, {
                 checkpoint: activeCheckpoint ?? undefined,
+                continueReply:
+                  replyBeforeBatch.blocks.length > 0 ? undefined : lastTurnContext?.continueReply,
                 environmentContext: currentEnv,
                 inProgress: replyBeforeBatch.blocks.length > 0 ? replyBeforeBatch : undefined,
                 includeInProgressThinking: false,
@@ -850,7 +853,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
           if (calls.length > 0) {
             if (toolRound >= toolRoundLimit) {
               settledByRoundLimit = true
-              settleTurnHooks('roundLimit')
               reply = settleReply(reply, 'error', Date.now(), {
                 kind: 'protocol',
                 message: `Stopped after ${toolRoundLimit} rounds of tool calls in one reply.`,
@@ -860,7 +862,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
             toolRound += 1
             await runToolCalls(calls)
             if (controller.signal.aborted) {
-              settleTurnHooks('user')
               reply = settleReply(reply, 'stopped', Date.now())
               break
             }
@@ -966,7 +967,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
               tokensBefore: estimatedTokens,
             })
             if (compResult.kind === 'cancelled' || controller.signal.aborted) {
-              settleTurnHooks('user')
               reply = settleReply(reply, 'stopped', Date.now())
               break
             }
@@ -996,6 +996,7 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
             tools: declaredTools,
             history: prepared.history,
             question: prepared.question,
+            continueReply: toolRound === 0 ? prepared.continueReply : undefined,
             declaredClientNames,
             inlineBlobs: prepared.inlineBlobs,
           }
@@ -1054,7 +1055,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
             if (syntheticCall) {
               if (toolRound >= toolRoundLimit) {
                 settledByRoundLimit = true
-                settleTurnHooks('roundLimit')
                 reply = settleReply(reply, 'error', Date.now(), {
                   kind: 'protocol',
                   message: `Stopped after ${toolRoundLimit} rounds of tool calls in one reply.`,
@@ -1075,7 +1075,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
         } catch (error) {
           finishTrace(error)
           if (controller.signal.aborted) {
-            settleTurnHooks('user')
             reply = settleReply(reply, 'stopped', Date.now())
             break
           }
@@ -1169,7 +1168,6 @@ export const createReplyRunner = (host: TurnSessionGateway) => {
                 tokensBefore: estimatedBefore,
               })
               if (compResult.kind === 'cancelled' || controller.signal.aborted) {
-                settleTurnHooks('user')
                 reply = settleReply(reply, 'stopped', Date.now())
                 break
               }

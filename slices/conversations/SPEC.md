@@ -63,11 +63,12 @@ IndexedDB `deepseek-sessions`), optional `tools` (`ToolRegistry`), optional `act
    carry `status: 'running'` and optional `progress`; concurrent `read` batches reconcile citations
    in call order via `formatContentWithCitations`. Each call receives `declaredToolNames` and
    `enabledCapabilities` for the turn, and `forkMessages()` snapshots only completed rounds prior to
-   the current tool batch with `includeInProgressThinking: false` so parallel forks never carry
-   dangling `tool_use` blocks or lead thinking signatures. Abort cancels queued calls cleanly.
+   the current tool batch (preserving Round-0 `continueReply` context when present) with
+   `includeInProgressThinking: false` so parallel forks never carry dangling `tool_use` blocks or
+   lead thinking signatures. Abort cancels queued calls cleanly.
 4. **Turn lifecycle hooks.** `onTurnEndWithoutToolCalls` may inject a synthetic tool call (bounded
-   by `toolRoundLimit`); `onTurnSettled` runs on `done`/`user`/`interrupted`/`roundLimit` with the
-   turn's `enabledCapabilities`; `onReplyHydrated` normalizes persisted `capabilityState[id]`.
+   by `toolRoundLimit`); `onTurnSettled` runs once per turn on `done`/`user`/`interrupted`/`roundLimit`
+   with the turn's `enabledCapabilities`; `onReplyHydrated` normalizes persisted `capabilityState[id]`.
 5. **Static prompt.** `system` is the core assistant identity plus `tools.instructions(names, 'reply')`,
    free of em dashes and identical across turns with the same declared tools for KV-cache reuse.
 6. **Composer & DeepThink.** DeepThink persists under `chat-demo:thinking`; sibling toggles come
