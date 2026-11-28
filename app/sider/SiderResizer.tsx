@@ -1,4 +1,3 @@
-import clsx from 'clsx'
 import {
   useEffect,
   useRef,
@@ -12,12 +11,10 @@ import styles from './SiderResizer.module.css'
 
 export const SiderResizer = ({
   width,
-  resizing,
   embedded = false,
   onResizingWidthChange,
 }: {
   width: number
-  resizing: boolean
   embedded?: boolean
   onResizingWidthChange: (width: number | null) => void
 }) => {
@@ -178,7 +175,7 @@ export const SiderResizer = ({
       aria-valuemin={MIN_SIDER_WIDTH}
       aria-valuemax={maxResizerWidth}
       aria-valuenow={width}
-      className={clsx(styles.resizer, resizing && styles.resizing)}
+      className={styles.resizer}
       onMouseDown={(event) => event.preventDefault()}
       onPointerDown={startResize}
       onKeyDown={handleKeyDown}

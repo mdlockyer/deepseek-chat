@@ -10,23 +10,6 @@
     touch-action: none;
     user-select: none;
 
-    &::after {
-      content: '';
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      left: 3px;
-      width: 2px;
-      background: transparent;
-      transition: background-color var(--ui-duration-normal) var(--ui-ease-standard);
-    }
-
-    &:hover::after,
-    &:focus-visible::after,
-    &.resizing::after {
-      background: var(--ui-accent-solid);
-    }
-
     &:focus-visible {
       outline: 2px solid var(--ui-focus-ring);
       outline-offset: -2px;

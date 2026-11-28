@@ -114,7 +114,6 @@ export const App = ({ embedded = false }: { embedded?: boolean }) => {
               {siderMode === 'expanded' ? (
                 <SiderResizer
                   width={activeSiderWidth}
-                  resizing={isSiderResizing}
                   embedded={embedded}
                   onResizingWidthChange={setResizingSiderWidth}
                 />
