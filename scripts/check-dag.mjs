@@ -72,7 +72,10 @@ const S4_BANNED_IN_CONVERSATIONS = [
   'subagentRuntime',
 ]
 const S4_REGEX = new RegExp(`\\b(?:${S4_BANNED_IN_CONVERSATIONS.join('|')})\\b`, 'g')
-const S5_ALLOWED_APP_STORAGE_KEYS = new Set(['chat-demo:browser-panel-width'])
+const S5_ALLOWED_APP_STORAGE_KEYS = new Set([
+  'chat-demo:browser-panel-width',
+  'chat-demo:sider-width',
+])
 
 const errors = []
 const fail = (kind, message) => errors.push(`[${kind}] ${message}`)

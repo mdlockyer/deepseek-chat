@@ -13,4 +13,5 @@ export const en = {
   widenPanel: 'Widen panel',
   narrowPanel: 'Narrow panel',
   resizeSidePanel: 'Resize side panel',
+  resizeSidebar: 'Resize sidebar',
 } satisfies Record<keyof typeof zh, string>

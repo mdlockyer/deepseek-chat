@@ -424,7 +424,7 @@ export const createAppRuntime = (config: AppRuntimeConfig) => {
     },
   })
 
-  const layout: SiderLayoutController = createSiderLayoutController(log, conversations)
+  const layout: SiderLayoutController = createSiderLayoutController(store, log, conversations)
 
   const historyBackup: HistoryBackupSlice | null = enabled.historyBackup
     ? createHistoryBackupSlice({
@@ -490,7 +490,10 @@ export const createAppRuntime = (config: AppRuntimeConfig) => {
     layout: {
       useStore: layout.useStore,
       getState: layout.getState,
+      getSiderWidth: layout.getSiderWidth,
       setSiderCollapsed: layout.setSiderCollapsed,
+      setSiderWidth: layout.setSiderWidth,
+      setSiderResizing: layout.setSiderResizing,
     },
     settingsDialog: {
       useStore: useSettingsDialog,
