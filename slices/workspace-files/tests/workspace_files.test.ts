@@ -137,23 +137,25 @@ const seeded = (seed: number) => {
 // ---------- tests ----------
 
 describe('workspace-files: tool declaration & capability metadata', () => {
-  it('declares present_file, edit_file, read_file with read vs artifact effects', () => {
+  it('declares present_file, edit_file, read_file, list_files with read vs artifact effects', () => {
     const { files } = setup()
     assert.equal(files.capability.id, 'workspace-files')
     assert.deepEqual(
       files.capability
         .declareTools({ questionText: '', enabledCapabilities: {}, declaredToolsSoFar: [] })
         .map((tool) => tool.name),
-      ['present_file', 'edit_file', 'read_file']
+      ['present_file', 'edit_file', 'read_file', 'list_files']
     )
     assert.equal(files.capability.effectOf('read_file'), 'read')
+    assert.equal(files.capability.effectOf('list_files'), 'read')
     assert.equal(files.capability.effectOf('present_file'), 'artifact')
     assert.equal(files.capability.effectOf('edit_file'), 'artifact')
     assert.equal(files.capability.handles('edit_file'), true)
+    assert.equal(files.capability.handles('list_files'), true)
     assert.equal(files.capability.handles('python'), false)
     assert.match(
       files.capability.instructions(new Set(['present_file']), 'reply') ?? '',
-      /`present_file`, `edit_file`, `read_file`/
+      /`present_file`, `edit_file`, `read_file`, `list_files`/
     )
     files.dispose()
   })
@@ -670,6 +672,78 @@ describe('workspace-files: preview panel state, Spine facts, compaction ledger, 
     )
     assert.equal(archive?.[0]?.type, 'MARKDOWN')
     assert.match(archive?.[0]?.type === 'MARKDOWN' ? archive[0].content : '', /\*\*Q4 Report\*\*/)
+    files.dispose()
+  })
+
+  it('exposes list_files and read_file to agent callers as read-only while keeping artifact writes reply-only', async () => {
+    const { files, publishFiles } = setup('s1')
+
+    assert.equal(files.capability.effectOf('read_file'), 'read')
+    assert.equal(files.capability.effectOf('list_files'), 'read')
+    assert.equal(files.capability.effectOf('present_file'), 'artifact')
+    assert.equal(files.capability.effectOf('edit_file'), 'artifact')
+
+    assert.ok(files.capability.describe?.('read_file', 'agent'))
+    assert.ok(files.capability.describe?.('list_files', 'agent'))
+    assert.equal(files.capability.describe?.('present_file', 'agent'), null)
+    assert.equal(files.capability.describe?.('edit_file', 'agent'), null)
+
+    const agentPrompt = files.capability.instructions(new Set(['read_file', 'list_files']), 'agent')
+    assert.ok(agentPrompt && agentPrompt.includes('read-only'))
+    assert.ok(!agentPrompt.includes('—'))
+    assert.equal(files.capability.instructions(new Set(['present_file']), 'agent'), null)
+
+    // Empty chat list_files
+    const emptyRes = await files.capability.run(
+      { id: 'l0', name: 'list_files', input: {} },
+      makeCtx('s1', 'r1')
+    )
+    assert.equal(emptyRes.status, 'ok')
+    assert.match(emptyRes.content, /No workspace artifacts or user attachments/)
+
+    // Mixed workspace artifact + text upload + binary PDF upload
+    publishFiles('s1', [
+      {
+        kind: 'delivered',
+        fileId: 'f-md-1',
+        name: 'brief.md',
+        path: 'docs/brief.md',
+        title: 'Design Brief',
+        version: 2,
+        size: 1200,
+        mimeType: 'text/markdown',
+        producer: 'workspace-files',
+        messageId: 'm1',
+        createdAt: 1,
+      },
+      {
+        kind: 'upload',
+        fileId: 'u-csv',
+        name: 'pricing.csv',
+        size: 400,
+        mimeType: 'text/csv',
+        messageId: 'm0',
+        createdAt: 1,
+      },
+      {
+        kind: 'upload',
+        fileId: 'u-pdf',
+        name: 'contract.pdf',
+        size: 50_000,
+        mimeType: 'application/pdf',
+        messageId: 'm0',
+        createdAt: 1,
+      },
+    ])
+
+    const listRes = await files.capability.run(
+      { id: 'l1', name: 'list_files', input: {} },
+      { ...makeCtx('s1', 'r1'), caller: { kind: 'agent', profile: 'general', runId: 'a1' } }
+    )
+    assert.equal(listRes.status, 'ok')
+    assert.match(listRes.content, /docs\/brief\.md.*v2.*readable via read_file/)
+    assert.match(listRes.content, /pricing\.csv.*readable via read_file/)
+    assert.match(listRes.content, /contract\.pdf.*not readable via read_file/)
     files.dispose()
   })
 })

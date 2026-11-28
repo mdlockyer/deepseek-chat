@@ -30,15 +30,6 @@ import {
 } from './limiter.js'
 import { webResearchMessages } from './messages.js'
 import { serializeWebResearchForArchive, webResearchPresenter } from './presenter.js'
-import {
-  RESEARCH_TOOL,
-  RESEARCH_TOOL_NAME,
-  buildAgentWebInstructions,
-  buildLeadResearchInstructions,
-  createPageCache,
-  createResearchProfile,
-  type ResearchProfile,
-} from './researchProfile.js'
 
 const WEB_SEARCH_TOOL_NAME = 'web_search'
 const WEB_SCRAPE_TOOL_NAME = 'web_scrape'
@@ -110,14 +101,11 @@ export type WebResearchSlice = {
   readonly toolNames: {
     readonly search: string
     readonly scrape: string
-    readonly research: string
   }
   /** Default lead-audience prompt section (for backwards compatibility). */
   readonly instructions: string
-  /** Prompt section worded for `audience` (`reply` or `agent`) and the declared tool names. */
+  /** Prompt section worded for `audience` (`reply` or `agent`). */
   instructionsFor(audience: WebAudience, declaredNames?: ReadonlySet<string>): string
-  /** Deep research subagent profile owned by this slice. */
-  readonly researchProfile: ResearchProfile
   readonly capability: ToolCapability
   declareTools(turn: { searchEnabled: boolean; questionText: string }): WebToolDefinition[]
   handles(toolName: string): boolean
@@ -170,15 +158,30 @@ const buildScrapeTool = (hasLocalScrape: boolean): WebToolDefinition => ({
 
 const SEARCH_TOGGLE_KEY = 'chat-demo:search'
 
-const buildReplyWebInstructions = (includeResearch: boolean, hasLocalScrape: boolean): string => {
-  const base = [
-    'Web Research (`web_search`, `web_scrape`):',
+const buildReplyWebInstructions = (hasLocalScrape: boolean): string =>
+  [
+    'Web Search (`web_search`, `web_scrape`):',
     hasLocalScrape
-      ? 'You have fast headless web tools: `web_search` searches the live web via Firecrawl, while `web_scrape` fetches and converts public webpages and text-based PDFs into clean Markdown locally on this machine (using no Firecrawl credits, with an isolated offscreen render fallback for JavaScript-heavy pages; private, localhost, and link-local/metadata network addresses are blocked by design for SSRF safety). Reach for `web_search` and `web_scrape` when you need current facts, documentation, papers, or clean Markdown from a URL.'
-      : 'You have fast headless web tools powered by Firecrawl. Reach for `web_search` and `web_scrape` when you need current facts, documentation, or clean Markdown from a URL.',
+      ? 'You have fast headless web tools for everyday live lookups: `web_search` searches the live web via Firecrawl, while `web_scrape` fetches and converts public webpages and text-based PDFs into clean Markdown locally on this machine (using no Firecrawl credits, with an isolated offscreen render fallback for JavaScript-heavy pages; private, localhost, and link-local/metadata network addresses are blocked by design for SSRF safety). Reach for `web_search` and `web_scrape` when you need current facts, documentation, papers, or clean Markdown from a URL.'
+      : 'You have fast headless web tools powered by Firecrawl for everyday live lookups. Reach for `web_search` and `web_scrape` when you need current facts, documentation, or clean Markdown from a URL.',
     'When citing `web_search` results in your chat reply, place inline markers like `[ref:1]`, `[ref:2]` matching the 1-based result numbers returned by `web_search`, directly before punctuation with no leading space (for example: `Revenue grew 40%[ref:1].`). The app renders them as clickable source links and populates the Sources panel.',
   ].join('\n')
-  return includeResearch ? `${base}\n\n${buildLeadResearchInstructions(hasLocalScrape)}` : base
+
+const buildAgentWebInstructions = (params: FirecrawlParams, hasLocalScrape = false): string => {
+  if (hasLocalScrape) {
+    return [
+      '**Web Search (`web_search`, `web_scrape`).** `web_search` goes through Firecrawl, a hosted search service, using the person’s Firecrawl key or its keyless free tier. `web_scrape` fetches and converts public webpages locally on this machine without touching Firecrawl.',
+      `\`web_search\` returns up to \`limit\` results (1–10, default ${params.defaultSearchLimit}), each with a title, URL, site name and snippet. Web results come before news, only http(s) links appear, and duplicates are removed. A snippet is the search engine's summary, not the page's text.`,
+      `\`web_scrape\` fetches one public http(s) page or text-based PDF locally (trying Markdown content negotiation and direct HTML/PDF extraction first, then falling back to an isolated offscreen render for JavaScript-heavy pages) and returns its main content as Markdown with navigation, footers, and ads stripped. Private, localhost, and link-local/metadata network addresses are blocked by design for SSRF safety, and scanned image-only PDFs or other binary downloads are not extracted locally. It cuts off after ${params.maxToolTextChars.toLocaleString('en-US')} characters and says so. If what you need is past the cut, look for a more specific page rather than scraping the same URL again.`,
+      `\`web_search\` spends the person’s Firecrawl credits (2 credits per 10 results; a free account gets 1,000 credits a month) and shares one Firecrawl rate limiter across all subagents: if you hit the rate limit or a transient HTTP 429, the app waits and retries for you automatically. \`web_scrape\` runs locally for free (0 Firecrawl credits) and shares a per-reply scrape cache so pages already read in this reply return from cache immediately. Both tools still count against your tool-call budget. A call only comes back as an error when it couldn't recover (a blocked page, an unsupported content type, a ${Math.round(params.scrapeTimeoutMs / 1000)}-second timeout, or an exhausted search quota), and the error says which. Don't retry a URL that failed and don't use \`post\` to stall; move on to another source or finish with what you have.`,
+    ].join('\n\n')
+  }
+  return [
+    '**Web Search (`web_search`, `web_scrape`).** Both tools go through Firecrawl, a hosted search-and-scrape service, using the person’s Firecrawl key or its keyless free tier.',
+    `\`web_search\` returns up to \`limit\` results (1–10, default ${params.defaultSearchLimit}), each with a title, URL, site name and snippet. Web results come before news, only http(s) links appear, and duplicates are removed. A snippet is the search engine's summary, not the page's text.`,
+    `\`web_scrape\` fetches one http(s) page and returns its main content as Markdown, with navigation, footers and ads stripped. It cuts off after ${params.maxToolTextChars.toLocaleString('en-US')} characters and says so. If what you need is past the cut, look for a more specific page rather than scraping the same URL again.`,
+    `Both cost the person money or free quota: a search uses 2 credits per 10 results, a scrape uses 1, and a free account gets 1,000 credits a month. That's why you have a budget. Every caller shares one rate limiter, concurrency cap, and per-reply scrape cache: if you hit the rate limit or a transient HTTP 429, the app waits and retries for you automatically, and pages already scraped in this reply return from cache without spending extra credits. A call only comes back as an error when it couldn't recover (a page that blocks scraping, a ${Math.round(params.scrapeTimeoutMs / 1000)}-second timeout, or an exhausted quota), and the error says which. Don't retry a URL that failed and don't use \`post\` to stall; move on to another source or finish with what you have.`,
+  ].join('\n\n')
 }
 
 const containsHttpUrl = (text: string) => /https?:\/\/\S+/i.test(text)
@@ -240,16 +243,13 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
     onRateLimited: () => limiter.noteRateLimited(),
   })
   const keys = createKeyStore({ store: deps.store, secret: deps.secret })
-  const pageCache = createPageCache()
   const replyScrapes = new Map<string, ReplyScrapeCache>()
   const searchTool = buildSearchTool(params)
   const scrapeTool = buildScrapeTool(hasLocalScrape)
   const toolNames = {
     search: WEB_SEARCH_TOOL_NAME,
     scrape: WEB_SCRAPE_TOOL_NAME,
-    research: RESEARCH_TOOL_NAME,
   } as const
-  const researchProfile = createResearchProfile(params, pageCache, toolNames)
 
   const getReplyScrapeCache = (replyKey: string): ReplyScrapeCache => {
     const existing = replyScrapes.get(replyKey)
@@ -372,16 +372,6 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
     return { status: 'ok', content: outcome.value.text, searchResults: outcome.value.sources }
   }
 
-  const recordAgentPage = (
-    caller: WebCaller | undefined,
-    requestedUrl: string,
-    outcome: ScrapeOutcome
-  ) => {
-    if (caller?.kind === 'agent') {
-      pageCache.record(caller.runId, [requestedUrl, outcome.url], outcome.markdown, outcome.title)
-    }
-  }
-
   const runScrape = async (input: unknown, options: WebRunOptions): Promise<WebToolResult> => {
     const url =
       input && typeof (input as { url?: unknown }).url === 'string'
@@ -413,7 +403,6 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
     const cache = options.replyKey ? getReplyScrapeCache(options.replyKey) : null
     const cached = cache?.completed.get(trimmed)
     if (cached) {
-      recordAgentPage(options.caller, trimmed, cached)
       return {
         status: 'ok',
         content: cached.text,
@@ -479,7 +468,6 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
       entry.waiters += 1
       try {
         const scraped = await raceAbort(entry.promise, options.signal)
-        recordAgentPage(options.caller, trimmed, scraped)
         return {
           status: 'ok',
           content: scraped.text,
@@ -500,7 +488,6 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
 
     try {
       const scraped = await executeScrape(options.signal)
-      recordAgentPage(options.caller, trimmed, scraped)
       return {
         status: 'ok',
         content: scraped.text,
@@ -511,12 +498,11 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
     }
   }
 
-  const instructionsFor = (audience: WebAudience, declaredNames?: ReadonlySet<string>): string => {
+  const instructionsFor = (audience: WebAudience, _declaredNames?: ReadonlySet<string>): string => {
     if (audience === 'agent') {
       return buildAgentWebInstructions(params, hasLocalScrape)
     }
-    const includeResearch = declaredNames ? declaredNames.has(RESEARCH_TOOL_NAME) : true
-    return buildReplyWebInstructions(includeResearch, hasLocalScrape)
+    return buildReplyWebInstructions(hasLocalScrape)
   }
 
   const BoundKeySettings: ComponentType<{ editor: KeyEditor }> = ({ editor }) =>
@@ -541,12 +527,7 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
   }: {
     searchEnabled: boolean
     questionText: string
-  }) =>
-    enabled
-      ? [searchTool, scrapeTool, RESEARCH_TOOL]
-      : containsHttpUrl(questionText)
-        ? [scrapeTool]
-        : []
+  }) => (enabled ? [searchTool, scrapeTool] : containsHttpUrl(questionText) ? [scrapeTool] : [])
 
   const handles = (toolName: string) =>
     toolName === WEB_SEARCH_TOOL_NAME || toolName === WEB_SCRAPE_TOOL_NAME
@@ -572,26 +553,20 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
         questionText,
       }),
     instructions: (names, audience) =>
-      names.has(WEB_SEARCH_TOOL_NAME) ||
-      names.has(WEB_SCRAPE_TOOL_NAME) ||
-      names.has(RESEARCH_TOOL_NAME)
+      names.has(WEB_SEARCH_TOOL_NAME) || names.has(WEB_SCRAPE_TOOL_NAME)
         ? instructionsFor(audience, names)
         : null,
-    describe: (name, audience) => {
+    describe: (name) => {
       if (name === WEB_SEARCH_TOOL_NAME) {
         return searchTool
       }
       if (name === WEB_SCRAPE_TOOL_NAME) {
         return scrapeTool
       }
-      if (audience === 'reply' && name === RESEARCH_TOOL_NAME) {
-        return RESEARCH_TOOL
-      }
       return null
     },
     handles,
-    effectOf: (name) => (name === RESEARCH_TOOL_NAME ? 'spawn' : 'read'),
-    agentProfile: (name) => (name === RESEARCH_TOOL_NAME ? researchProfile : null),
+    effectOf: () => 'read',
     run: async (call, ctx) => {
       const startedAt = Date.now()
       const replyKey = ctx.replyId ? `${ctx.sessionId}:${ctx.replyId}` : ctx.sessionId
@@ -730,9 +705,8 @@ export const createWebResearchSlice = (deps: WebResearchDeps): WebResearchSlice 
 
   return {
     toolNames,
-    instructions: buildReplyWebInstructions(true, hasLocalScrape),
+    instructions: buildReplyWebInstructions(hasLocalScrape),
     instructionsFor,
-    researchProfile,
     capability,
     declareTools,
     handles,

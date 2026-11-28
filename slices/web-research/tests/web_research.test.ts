@@ -56,11 +56,10 @@ describe('web-research: declaring tools', () => {
   const { web } = setup(() => json({}))
   const names = (tools: { name: string }[]) => tools.map((tool) => tool.name)
 
-  it('declares search, scrape, and research when search is enabled', () => {
+  it('declares search and scrape when search is enabled (no bundled subagent profile)', () => {
     assert.deepEqual(names(web.declareTools({ searchEnabled: true, questionText: 'hi' })), [
       'web_search',
       'web_scrape',
-      'research',
     ])
   })
 
@@ -648,10 +647,9 @@ describe('web-research: ToolCapability, toggle, citation renumbering, and archiv
 
     assert.equal(web.capability.effectOf('web_search'), 'read')
     assert.equal(web.capability.effectOf('web_scrape'), 'read')
-    assert.equal(web.capability.effectOf('research'), 'spawn')
-    assert.ok(web.capability.agentProfile?.('research'))
-    assert.equal(web.capability.describe?.('research', 'agent'), null)
-    assert.ok(web.capability.describe?.('research', 'reply'))
+    assert.ok(web.capability.describe?.('web_search', 'agent'))
+    assert.ok(web.capability.describe?.('web_scrape', 'agent'))
+    assert.equal(web.capability.describe?.('research', 'reply'), null)
 
     const ctx = {
       sessionId: 's1',

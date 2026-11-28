@@ -183,7 +183,7 @@ describe('web-research: localScrape port', () => {
     assert.equal(kept.status, 'ok')
     assert.equal(localCalls, 1, 'coalesced concurrent local scrapes into one call')
 
-    // Subsequent scrape in the same reply hits cache and records into another agent's quote cache.
+    // Subsequent scrape in the same reply hits cache and returns the full scraped text for the caller.
     const cached = await web.run(
       'web_scrape',
       { url: urlShared },
@@ -195,19 +195,10 @@ describe('web-research: localScrape port', () => {
     )
     assert.equal(cached.status, 'ok')
     assert.equal(localCalls, 1)
-
-    for (const runId of ['run-keep', 'run-cached']) {
-      const checked = await web.researchProfile.complete(
-        {
-          answer: 'Result [1]',
-          sources: [
-            { n: 1, url: urlShared, title: 'Doc', quote: `Local quote from ${urlShared}.` },
-          ],
-        },
-        { runId, outcome: 'finished' }
-      )
-      assert.equal(checked.sources[0]?.verification, 'verified', `${runId} quote verified`)
-    }
+    assert.match(
+      cached.content,
+      new RegExp(`Local quote from ${urlShared.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`)
+    )
 
     // When the sole waiter on an in-flight coalesced scrape aborts, the underlying localScrape signal aborts too.
     let underlyingAborted = false
@@ -375,22 +366,9 @@ describe('web-research: localScrape port', () => {
     assert.equal(res.status, 'ok')
     assert.equal(calls, 1)
     assert.deepEqual(res.scrapedPage, { url: pdfUrl, title: 'Attention Is All You Need' })
-
-    const checked = await web.researchProfile.complete(
-      {
-        answer: 'Transformers [1]',
-        sources: [
-          {
-            n: 1,
-            url: pdfUrl,
-            title: 'Attention Is All You Need',
-            quote:
-              'The dominant sequence transduction models are based on complex recurrent or convolutional neural networks.',
-          },
-        ],
-      },
-      { runId: 'run-pdf', outcome: 'finished' }
+    assert.match(
+      res.content,
+      /The dominant sequence transduction models are based on complex recurrent or convolutional neural networks\./
     )
-    assert.equal(checked.sources[0]?.verification, 'verified')
   })
 })
