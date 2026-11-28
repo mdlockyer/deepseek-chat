@@ -1341,10 +1341,15 @@ mod tests {
         // Redirects to private/loopback are blocked unless allow_localhost or user-initiated private tab
         let local_url = Url::parse("http://127.0.0.1:8080/secret").unwrap();
         let trailing_dot_local = Url::parse("http://localhost./secret").unwrap();
-        let metadata_url = Url::parse("http://metadata.google.internal/computeMetadata/v1/").unwrap();
+        let metadata_url =
+            Url::parse("http://metadata.google.internal/computeMetadata/v1/").unwrap();
         let public_url = Url::parse("https://example.com").unwrap();
         assert!(!is_allowed_navigation_for_tab(&local_url, false, false));
-        assert!(!is_allowed_navigation_for_tab(&trailing_dot_local, false, false));
+        assert!(!is_allowed_navigation_for_tab(
+            &trailing_dot_local,
+            false,
+            false
+        ));
         assert!(is_allowed_navigation_for_tab(&local_url, false, true));
         assert!(is_allowed_navigation_for_tab(&local_url, true, false));
 

@@ -1385,7 +1385,10 @@ errs
             while !sentinel.exists() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(5));
             }
-            assert!(sentinel.exists(), "worker did not reach loop before timeout");
+            assert!(
+                sentinel.exists(),
+                "worker did not reach loop before timeout"
+            );
             unsafe {
                 libc::kill(-pgid, libc::SIGINT);
             }

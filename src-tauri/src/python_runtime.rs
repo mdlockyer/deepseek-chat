@@ -360,8 +360,7 @@ mod tests {
 
         // Independently build the expected marker format from version + base packages so a
         // mutant returning a constant string from expected_marker() cannot pass.
-        let independent_marker =
-            format!("{MANAGED_PYTHON_VERSION}\n{}\n", BASE_PACKAGES.join(","));
+        let independent_marker = format!("{MANAGED_PYTHON_VERSION}\n{}\n", BASE_PACKAGES.join(","));
         let marker = expected_marker();
         assert!(marker.contains(MANAGED_PYTHON_VERSION));
         for pkg in BASE_PACKAGES {

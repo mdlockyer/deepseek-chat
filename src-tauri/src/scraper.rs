@@ -261,10 +261,7 @@ fn build_http_client(enforce_ssrf: bool) -> reqwest::Client {
     build_http_client_inner(enforce_ssrf, enforce_ssrf)
 }
 
-fn build_http_client_inner(
-    enforce_redirect_ssrf: bool,
-    enforce_dns_ssrf: bool,
-) -> reqwest::Client {
+fn build_http_client_inner(enforce_redirect_ssrf: bool, enforce_dns_ssrf: bool) -> reqwest::Client {
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static(ACCEPT_HEADER));
     headers.insert(ACCEPT_LANGUAGE, HeaderValue::from_static("en-US,en;q=0.9"));
@@ -273,9 +270,7 @@ fn build_http_client_inner(
         if attempt.previous().len() >= MAX_REDIRECTS {
             return attempt.error(format!("Too many redirects (exceeded {MAX_REDIRECTS})."));
         }
-        if enforce_redirect_ssrf
-            && let Err(reason) = validate_scrape_url(attempt.url().as_str())
-        {
+        if enforce_redirect_ssrf && let Err(reason) = validate_scrape_url(attempt.url().as_str()) {
             return attempt.error(reason);
         }
         attempt.follow()
@@ -1801,7 +1796,8 @@ mod tests {
 
         // Full enforce_ssrf=true client also blocks DNS resolution of localhost via SafeDnsResolver.
         let full_ssrf_client = build_http_client(true);
-        let localhost_url = Url::parse(&format!("http://localhost:{}/secret", addr.port())).unwrap();
+        let localhost_url =
+            Url::parse(&format!("http://localhost:{}/secret", addr.port())).unwrap();
         let dns_err = fetch_and_extract_http(&full_ssrf_client, &localhost_url, timeout)
             .await
             .expect_err("SafeDnsResolver must block localhost");
@@ -1850,13 +1846,9 @@ mod tests {
         // While all per-host permits are held, an additional request to the same host must block
         // until its deadline expires.
         let extra_deadline = Instant::now() + Duration::from_millis(50);
-        let extra = acquire_host_and_http_permits(
-            &state,
-            &url,
-            extra_deadline,
-            Duration::from_millis(50),
-        )
-        .await;
+        let extra =
+            acquire_host_and_http_permits(&state, &url, extra_deadline, Duration::from_millis(50))
+                .await;
         assert!(
             extra.is_err(),
             "third concurrent permit for the same host must be blocked"
@@ -1876,6 +1868,9 @@ mod tests {
             Duration::from_secs(2),
         )
         .await;
-        assert!(after.is_ok(), "permits must be released after holders finish");
+        assert!(
+            after.is_ok(),
+            "permits must be released after holders finish"
+        );
     }
 }
