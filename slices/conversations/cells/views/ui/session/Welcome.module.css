@@ -93,6 +93,7 @@
     font: var(--ui-type-display);
     letter-spacing: var(--ui-tracking-tight);
     text-align: center;
+    text-wrap: balance;
     color: var(--ui-text-primary);
   }
 

@@ -1,6 +1,6 @@
 import { IconChevronRightOutline14, IconKeyOutline16, useIsMobile } from '@deepseek-chat/lib-ui'
 import clsx from 'clsx'
-import { useTranslate } from '../../../../kernel/index.js'
+import { useTranslate, type WelcomeGreetingKey } from '../../../../kernel/index.js'
 import { useConversations } from '../../context.js'
 import type { SiderMode } from '../../views.js'
 import { DeepSeekMark } from '../brand/DeepSeekMark.js'
@@ -15,7 +15,13 @@ const useNoNeedsApiKey = () => false
  * stage places the composer under it and `WelcomeBelow` under that, so the composer stays one
  * element when the first message turns this screen into a conversation.
  */
-export const WelcomeAbove = ({ siderMode }: { siderMode: SiderMode }) => {
+export const WelcomeAbove = ({
+  siderMode,
+  greetingKey,
+}: {
+  siderMode: SiderMode
+  greetingKey: WelcomeGreetingKey
+}) => {
   const t = useTranslate()
   const isMobile = useIsMobile()
   return (
@@ -49,7 +55,7 @@ export const WelcomeAbove = ({ siderMode }: { siderMode: SiderMode }) => {
         </div>
       )}
       <div className={styles.greeting} data-stage-exit="greeting" data-stage-enter="greeting">
-        {t('welcomeMessageChat250808')}
+        {t(greetingKey)}
       </div>
     </div>
   )
